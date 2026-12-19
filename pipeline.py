@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import time
 import urllib.parse
 import feedparser
 import requests
@@ -76,13 +77,23 @@ Return ONLY valid JSON with this exact schema:
   ]
 }}
 """
-    response = client.models.generate_content(
-        model="gemini-3.8-flash",
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json"
-        ),
-    )
+    response = None
+    for attempt in range(4):
+        try:
+            response = client.models.generate_content(
+                model="gemini-3.8-flash",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json"
+                ),
+            )
+            break
+        except Exception as e:
+            if attempt == 3:
+                raise
+            wait_sec = 10 * (attempt + 1)
+            print(f"Gemini temporary error ({e}). Retrying in {wait_sec}s...")
+            time.sleep(wait_sec)
     return json.loads(response.text)
 
 
