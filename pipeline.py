@@ -18,8 +18,8 @@ AUDIO_FILE = PUBLIC_DIR / "voiceover.wav"
 DATA_FILE = PUBLIC_DIR / "reel_data.json"
 META_FILE = Path("out_meta.json")
 
-# Google's flagship image generation model
-IMAGEN_MODEL = "imagen-3.0-generate-002"
+# Gemini Developer API image generation model (via generate_content)
+IMAGE_MODEL = "gemini-nano-banana-2.1"
 FPS = 30
 
 SARVAM_SPEAKER = os.environ.get("SARVAM_SPEAKER", "shubh_enhi_ads").strip()
@@ -178,6 +178,21 @@ def generate_voiceover_sarvam(narration_tts: str) -> float:
     return duration_sec
 
 
+def extract_image_bytes(response) -> bytes | None:
+    """Safely extract raw image bytes from a generate_content response."""
+    parts = getattr(response, "parts", None)
+    if not parts and getattr(response, "candidates", None):
+        parts = response.candidates[0].content.parts
+    for part in parts or []:
+        inline = getattr(part, "inline_data", None)
+        if inline and getattr(inline, "data", None):
+            data = inline.data
+            if isinstance(data, str):
+                return base64.b64decode(data)
+            return bytes(data)
+    return None
+
+
 def generate_images_gemini(scenes: list[dict]) -> list[dict]:
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip())
     SCENES_DIR.mkdir(parents=True, exist_ok=True)
@@ -196,22 +211,30 @@ def generate_images_gemini(scenes: list[dict]) -> list[dict]:
             raw_prompt = fallback_scenes[idx % len(fallback_scenes)]
 
         full_prompt = f"{STYLE_LOCK}{raw_prompt}"
+        img_bytes = None
 
-        print(f"Generating image {idx + 1}/{len(scenes)} via Gemini Imagen...")
-        result = client.models.generate_images(
-            model=IMAGEN_MODEL,
-            prompt=full_prompt,
-            config=types.GenerateImagesConfig(
-                number_of_images=1,
-                aspect_ratio="9:16",
-                output_mime_type="image/jpeg",
-            ),
-        )
+        for attempt in range(2):
+            print(f"Generating image {idx + 1}/{len(scenes)} via {IMAGE_MODEL}...")
+            response = client.models.generate_content(
+                model=IMAGE_MODEL,
+                contents=full_prompt,
+                config=types.GenerateContentConfig(
+                    response_modalities=["IMAGE"],
+                    image_config=types.ImageConfig(
+                        aspect_ratio="9:16",
+                    ),
+                ),
+            )
+            img_bytes = extract_image_bytes(response)
+            if img_bytes:
+                break
+            if attempt == 0:
+                print(f"No image returned for scene {idx + 1}, retrying with safe fallback prompt...")
+                full_prompt = f"{STYLE_LOCK}{fallback_scenes[idx % len(fallback_scenes)]}"
 
-        if not result.generated_images:
-            raise RuntimeError(f"Gemini Imagen returned no image for scene {idx + 1}")
+        if not img_bytes:
+            raise RuntimeError(f"Gemini ({IMAGE_MODEL}) returned no image data for scene {idx + 1}")
 
-        img_bytes = result.generated_images[0].image.image_bytes
         img_path = SCENES_DIR / f"scene_{idx}.jpg"
         img_path.write_bytes(img_bytes)
 
