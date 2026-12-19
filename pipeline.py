@@ -161,6 +161,13 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
         "Content-Type": "application/json",
     }
 
+    fallback_scenes = [
+        "standing on a sunlit rooftop overlooking a quiet Indian city skyline at sunset, warm orange sky",
+        "sitting at a wooden desk by an open window with a ceramic chai mug and notebook, calm afternoon light",
+        "walking down a peaceful tree-lined Indian street during golden hour, soft warm shadows",
+        "looking out over a balcony railing at evening city lights, serene thoughtful mood",
+    ]
+
     SCENES_DIR.mkdir(parents=True, exist_ok=True)
     output_scenes = []
 
@@ -168,29 +175,38 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
         raw_prompt = str(scene.get("image_prompt", "")).strip()
         raw_prompt = re.sub(r"\b(kiko|mascot)\b", "", raw_prompt, flags=re.IGNORECASE).strip()
         if not raw_prompt:
-            raw_prompt = "sitting alone on a rooftop bench at sunset with a chai cup, thoughtful expression"
+            raw_prompt = fallback_scenes[idx % len(fallback_scenes)]
 
         full_prompt = f"{CHARACTER_LOCK}{raw_prompt}"[:CF_MAX_PROMPT_LEN]
+        img_bytes = None
 
-        payload = {
-            "prompt": full_prompt,
-            "steps": CF_STEPS,
-        }
+        for attempt in range(2):
+            payload = {
+                "prompt": full_prompt,
+                "steps": CF_STEPS,
+            }
+            resp = requests.post(url, headers=headers, json=payload, timeout=90)
 
-        resp = requests.post(url, headers=headers, json=payload, timeout=90)
-        if not resp.ok:
+            if resp.ok:
+                content_type = resp.headers.get("Content-Type", "")
+                if "application/json" in content_type:
+                    body = resp.json()
+                    b64_img = body.get("result", {}).get("image") or body.get("image")
+                    if not b64_img:
+                        raise RuntimeError(f"Cloudflare returned no image for scene {idx + 1}: {body}")
+                    img_bytes = base64.b64decode(b64_img)
+                else:
+                    img_bytes = resp.content
+                break
+
+            if attempt == 0 and ("8007" in resp.text or "NSFW" in resp.text):
+                print(f"NSFW false positive on scene {idx + 1}, retrying with safe fallback prompt...")
+                safe_scene = fallback_scenes[idx % len(fallback_scenes)]
+                full_prompt = f"{CHARACTER_LOCK}{safe_scene}"[:CF_MAX_PROMPT_LEN]
+                continue
+
             print(f"CLOUDFLARE ERROR [scene {idx + 1}]: {resp.status_code} {resp.text}")
             resp.raise_for_status()
-
-        content_type = resp.headers.get("Content-Type", "")
-        if "application/json" in content_type:
-            body = resp.json()
-            b64_img = body.get("result", {}).get("image") or body.get("image")
-            if not b64_img:
-                raise RuntimeError(f"Cloudflare returned no image for scene {idx + 1}: {body}")
-            img_bytes = base64.b64decode(b64_img)
-        else:
-            img_bytes = resp.content
 
         img_path = SCENES_DIR / f"scene_{idx}.jpg"
         img_path.write_bytes(img_bytes)
