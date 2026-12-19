@@ -31,9 +31,10 @@ jobs:
       - name: Install Node packages
         run: npm install
 
-      - name: Generate trend, script, SEO & voiceover
+      - name: Generate trend, script, images, SEO & voiceover
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
         run: python pipeline.py
 
       - name: Render 9:16 MP4 with Remotion
