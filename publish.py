@@ -8,9 +8,15 @@ VIDEO_PATH = "out/reel.mp4"
 META_PATH = "out_meta.json"
 
 
+def check_response(resp, step_name):
+    if not resp.ok:
+        print(f"META API ERROR [{step_name}]: {resp.status_code} {resp.text}")
+        resp.raise_for_status()
+
+
 def publish_reel():
-    ig_user_id = os.environ["IG_USER_ID"]
-    access_token = os.environ["IG_ACCESS_TOKEN"]
+    ig_user_id = os.environ["IG_USER_ID"].strip()
+    access_token = os.environ["IG_ACCESS_TOKEN"].strip()
 
     with open(META_PATH, "r", encoding="utf-8") as f:
         meta = json.load(f)
@@ -28,7 +34,7 @@ def publish_reel():
         "access_token": access_token,
     }
     init_resp = requests.post(init_url, data=init_payload, timeout=60)
-    init_resp.raise_for_status()
+    check_response(init_resp, "create_container")
     container_id = init_resp.json()["id"]
     print(f"Created IG Reel container: {container_id}")
 
@@ -42,7 +48,7 @@ def publish_reel():
     }
     with open(VIDEO_PATH, "rb") as video_file:
         upload_resp = requests.post(upload_url, headers=headers, data=video_file, timeout=180)
-    upload_resp.raise_for_status()
+    check_response(upload_resp, "upload_video")
     print("Uploaded reel.mp4 to Instagram servers.")
 
     # 3. Poll processing status until FINISHED (max ~5 minutes)
@@ -54,7 +60,7 @@ def publish_reel():
             params={"fields": "status_code", "access_token": access_token},
             timeout=30,
         )
-        status_resp.raise_for_status()
+        check_response(status_resp, "check_status")
         status = status_resp.json().get("status_code")
         print(f"Processing check {attempt + 1}/15: {status}")
 
@@ -72,7 +78,7 @@ def publish_reel():
         data={"creation_id": container_id, "access_token": access_token},
         timeout=60,
     )
-    pub_resp.raise_for_status()
+    check_response(pub_resp, "media_publish")
     media_id = pub_resp.json().get("id")
     print(f"Successfully published Reel to Instagram! Media ID: {media_id}")
 
