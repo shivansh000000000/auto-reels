@@ -1,36 +1,44 @@
-import asyncio
+import base64
 import json
 import os
 import time
-import edge_tts
+import requests
 from google import genai
 from google.genai import types
 
-# Change this single line whenever you want a Reel on a new topic
-STORY_TOPIC = "Log tabhi sunte hain jab tum chup ho kar mehnat karte ho — late-night overthinking to self-belief"
+# Change this single line (or pass via env) for a new topic anytime
+STORY_TOPIC = os.environ.get(
+    "STORY_TOPIC",
+    "Log tabhi sunte hain jab tum chup ho kar mehnat karte ho — late-night overthinking to self-belief",
+)
 
-VOICE = "hi-IN-MadhurNeural"
-VOICE_RATE = "-6%"
+NUM_SCENES = 8  # 8 fresh images per 25-32s Reel (~3.5s per cut)
 
-# Actual mood descriptions so Gemini picks the right track from public/bgm/
+ALLOWED_MOTIONS = [
+    "zoom_in",
+    "zoom_out",
+    "pan_left",
+    "pan_right",
+    "tilt_up",
+    "dramatic_shake",
+    "slow_drift",
+]
+
 BGM_MOODS = {
-    "lofi_beat.mp3": "soft chill lo-fi Rhodes/keys beat (best for quiet hustle, study desk, focus, self-improvement)",
-    "sad_piano.mp3": "gentle emotional solo piano (best for late-night overthinking, regret, harsh reality, emotional hook)",
-    "acoustic_guitar.mp3": "uplifting acoustic guitar with light harmonies (best for warm storytelling, friendship, nostalgia, hope)",
-    "cinematic_piano.mp3": "warm electric guitar and atmospheric pads (best for motivation, mindset shift, rising determination)",
-    "indian_flute.mp3": "deep reflective ambient piano (best for deep life lessons, quiet wisdom, emotional closure)",
+    "lofi_beat.mp3": "soft chill lo-fi Rhodes/keys beat (quiet hustle, study desk, focus)",
+    "sad_piano.mp3": "gentle emotional solo piano (late-night overthinking, regret, harsh reality)",
+    "acoustic_guitar.mp3": "uplifting acoustic guitar (warm storytelling, friendship, hope)",
+    "cinematic_piano.mp3": "warm electric guitar and ambient pads (motivation, mindset shift)",
+    "indian_flute.mp3": "deep reflective ambient piano (life lessons, quiet wisdom, closure)",
 }
 
-
-def get_uploaded_scenes():
-    folder = "public/scenes"
-    valid_ext = (".png", ".jpg", ".jpeg", ".webp")
-    if not os.path.isdir(folder):
-        raise FileNotFoundError("public/scenes folder not found. Upload 01..12 images first.")
-    files = sorted(f for f in os.listdir(folder) if f.lower().endswith(valid_ext))
-    if not files:
-        raise ValueError("No scene images found in public/scenes/.")
-    return [f"scenes/{f}" for f in files]
+KIKO_STYLE = (
+    "flat 2D vector storybook illustration, vertical 9:16 composition, "
+    "cute young brown monkey mascot named Kiko wearing a dark navy hoodie (#1f2a5a), "
+    "mustard yellow scarf (#f6c445), brown fur (#8a5a3a), two small hair tufts, "
+    "thick dark-brown outlines (#2b1b16), warm sunset or moody midnight lighting, "
+    "clean full-bleed background, no text, no watermarks, no borders"
+)
 
 
 def get_uploaded_bgm():
@@ -40,30 +48,37 @@ def get_uploaded_bgm():
     return sorted(f for f in os.listdir(folder) if f.lower().endswith(".mp3"))
 
 
-def generate_story_script(num_scenes, bgm_files):
+def generate_plan(bgm_files):
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     if bgm_files:
-        bgm_list = [f"{f}: {BGM_MOODS.get(f, 'instrumental background music')}" for f in bgm_files]
-        bgm_block = "Available background music tracks:\n- " + "\n- ".join(bgm_list)
+        bgm_list = [f"{f}: {BGM_MOODS.get(f, 'instrumental')}" for f in bgm_files]
+        bgm_block = "Available BGM:\n- " + "\n- ".join(bgm_list)
     else:
-        bgm_block = "No background music available."
+        bgm_block = "No BGM available."
 
     prompt = f"""
-You write emotional, high-retention Hinglish storytelling Reels (relatable Indian life lessons starring a mascot named Kiko).
-Topic / Mood: {STORY_TOPIC}
-Number of visual scenes uploaded: {num_scenes}
+You write viral, high-retention Hinglish storytelling Reels starring a mascot named Kiko.
+Topic: {STORY_TOPIC}
 {bgm_block}
 
-Write a 25-32 second voiceover script (roughly 65-80 spoken words) in natural Roman Hinglish that flows from hook -> struggle -> turning point -> emotional closure.
+Allowed animation motions for scenes: {json.dumps(ALLOWED_MOTIONS)}
 
 Return ONLY valid JSON with this exact schema:
 {{
-  "hook_bar": "short catchy top bar title in Hinglish (max 6 words, 1 emoji)",
+  "hook_bar": "short catchy top bar title in Roman Hinglish (max 6 words, 1 emoji)",
   "seo_title": "catchy YouTube Shorts title under 65 characters",
   "seo_caption": "2-line engaging Hinglish caption with 4 relevant hashtags",
-  "narration": "full spoken script in natural Roman Hinglish (65-80 words, strong hook, emotional ending)",
-  "bgm_file": "exact filename from the available background music list that best matches this story's mood, or empty string"
+  "narration_roman": "full 25-32 second spoken script (65-80 words) in Roman Hinglish for on-screen captions",
+  "narration_tts": "exact same script written with Hindi words in Devanagari and English words in English for best Sarvam AI pronunciation",
+  "bgm_file": "exact filename from Available BGM that best fits the mood, or empty string",
+  "scenes": [
+    {{
+      "prompt": "short English visual description of what Kiko is doing in this scene",
+      "motion": "one motion from Allowed animation motions that matches the emotion of this scene"
+    }}
+  ]
 }}
+Create exactly {NUM_SCENES} items inside "scenes", progressing from hook -> struggle -> turning point -> closure.
 """
     for attempt in range(4):
         try:
@@ -79,40 +94,88 @@ Return ONLY valid JSON with this exact schema:
         except Exception as e:
             if attempt == 3:
                 raise
-            print(f"Gemini retry {attempt + 1}/4 after error: {e}")
+            print(f"Gemini retry {attempt + 1}/4: {e}")
             time.sleep(3 * (attempt + 1))
 
 
-async def generate_voiceover_with_timings(text):
+def generate_voice_sarvam(text_tts):
     os.makedirs("public", exist_ok=True)
-    audio_path = "public/voice.mp3"
-    communicate = edge_tts.Communicate(text, VOICE, rate=VOICE_RATE, boundary="WordBoundary")
+    url = "https://api.sarvam.ai/text-to-speech"
+    headers = {
+        "api-subscription-key": os.environ["SARVAM_API_KEY"],
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "text": text_tts,
+        "target_language_code": "hi-IN",
+        "model": "bulbul:v4-flash",
+        "pace": 1.0,
+        "output_audio_codec": "mp3",
+    }
+    resp = requests.post(url, headers=headers, json=payload, timeout=60)
+    resp.raise_for_status()
+    audio_b64 = resp.json()["audios"][0]
+    with open("public/voice.mp3", "wb") as f:
+        f.write(base64.b64decode(audio_b64))
+    print("Generated natural Hinglish voiceover via Sarvam AI (bulbul:v4-flash).")
 
-    words = []
-    audio_chunks = bytearray()
-    last_end = 0.0
 
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            audio_chunks.extend(chunk["data"])
-        elif chunk["type"] == "WordBoundary":
-            start = chunk["offset"] / 10_000_000
-            duration = chunk["duration"] / 10_000_000
-            end = start + duration
-            words.append({"word": chunk["text"], "start": round(start, 3), "end": round(end, 3)})
-            last_end = max(last_end, end)
+def generate_images_cloudflare(scenes_plan):
+    out_dir = "public/scenes"
+    os.makedirs(out_dir, exist_ok=True)
+    account_id = os.environ["CF_ACCOUNT_ID"]
+    token = os.environ["CF_API_TOKEN"]
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+    headers = {"Authorization": f"Bearer {token}"}
 
-    with open(audio_path, "wb") as f:
-        f.write(audio_chunks)
+    rendered_scenes = []
+    for i, item in enumerate(scenes_plan[:NUM_SCENES], start=1):
+        full_prompt = f"{item['prompt']}, {KIKO_STYLE}"
+        resp = requests.post(
+            url,
+            headers=headers,
+            json={"prompt": full_prompt, "steps": 6},
+            timeout=90,
+        )
+        resp.raise_for_status()
+        img_b64 = resp.json()["result"]["image"]
+        filename = f"auto_{i:02d}.jpg"
+        with open(os.path.join(out_dir, filename), "wb") as f:
+            f.write(base64.b64decode(img_b64))
 
-    return words, round(last_end + 0.6, 2)
+        motion = item.get("motion", "zoom_in")
+        if motion not in ALLOWED_MOTIONS:
+            motion = "zoom_in"
+
+        rendered_scenes.append({
+            "file": f"scenes/{filename}",
+            "motion": motion,
+        })
+        print(f"Generated scene {i}/{len(scenes_plan[:NUM_SCENES])}: {filename} ({motion})")
+
+    return rendered_scenes
+
+
+def estimate_word_timings(narration_roman, duration_sec):
+    words_list = narration_roman.split()
+    if not words_list:
+        return []
+    step = duration_sec / len(words_list)
+    return [
+        {"word": w, "start": round(i * step, 3), "end": round((i + 1) * step, 3)}
+        for i, w in enumerate(words_list)
+    ]
 
 
 def main():
-    scene_files = get_uploaded_scenes()
     bgm_files = get_uploaded_bgm()
-    plan = generate_story_script(len(scene_files), bgm_files)
-    words, duration_sec = asyncio.run(generate_voiceover_with_timings(plan["narration"]))
+    plan = generate_plan(bgm_files)
+
+    generate_voice_sarvam(plan["narration_tts"])
+    scenes_data = generate_images_cloudflare(plan["scenes"])
+
+    est_duration = max(round(len(plan["narration_roman"].split()) / 2.4 + 0.8, 2), 18.0)
+    words = estimate_word_timings(plan["narration_roman"], est_duration)
 
     chosen_bgm = plan.get("bgm_file", "")
     if chosen_bgm not in bgm_files:
@@ -120,11 +183,11 @@ def main():
 
     data = {
         "hookBar": plan["hook_bar"],
-        "narration": plan["narration"],
-        "sceneFiles": scene_files,
+        "narration": plan["narration_roman"],
+        "scenes": scenes_data,
         "bgmFile": f"bgm/{chosen_bgm}" if chosen_bgm else "",
         "words": words,
-        "durationSeconds": max(duration_sec, 10.0),
+        "durationSeconds": est_duration,
     }
 
     os.makedirs("src", exist_ok=True)
@@ -143,7 +206,7 @@ def main():
             indent=2,
         )
 
-    print(f"Done! Scenes: {len(scene_files)}, BGM: {chosen_bgm or 'none'}, Duration: {data['durationSeconds']}s")
+    print(f"Done! {len(scenes_data)} animated scenes, BGM: {chosen_bgm or 'none'}, Est duration: {est_duration}s")
 
 
 if __name__ == "__main__":
