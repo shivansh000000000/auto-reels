@@ -8,6 +8,7 @@ from pathlib import Path
 
 import requests
 from google import genai
+from google.genai import types
 
 # --- Configuration ---
 HISTORY_FILE = Path("history.json")
@@ -17,18 +18,17 @@ AUDIO_FILE = PUBLIC_DIR / "voiceover.wav"
 DATA_FILE = PUBLIC_DIR / "reel_data.json"
 META_FILE = Path("out_meta.json")
 
-CF_MODEL = "@cf/black-forest-labs/flux-1-schnell"
-CF_MAX_PROMPT_LEN = 2048
-CF_STEPS = 4
+# Google's flagship image generation model
+IMAGEN_MODEL = "imagen-3.0-generate-002"
 FPS = 30
 
-# Override anytime via GitHub Actions secret SARVAM_SPEAKER
 SARVAM_SPEAKER = os.environ.get("SARVAM_SPEAKER", "shubh_enhi_ads").strip()
 
 STYLE_LOCK = (
-    "Warm nostalgic paper-cutout collage illustration, textured craft paper and soft felt aesthetic, "
-    "subtle torn-paper edges, warm golden sunset and vintage cream tones, soft shadows, cozy storytelling mood, "
-    "centered subject, no text, no watermark, no logos. Scene: "
+    "A cozy, warm, nostalgic 2D stylized paper-cutout collage illustration and textured storybook aesthetic. "
+    "Subtle torn-paper edge layers, soft paper grain, warm golden hour and sunset Indian lighting, "
+    "rich vintage palette with soft amber, terracotta, and deep navy. Expressive, emotional, and cinematic handcrafted feel. "
+    "Clear central subject, zero text, zero watermark, zero logos, no typography. Scene: "
 )
 
 MOTIONS = ["gentle_bob", "slow_zoom", "soft_sway", "lean_in"]
@@ -139,7 +139,6 @@ Script:
         contents=proof_prompt,
     )
     polished = resp.text.strip().strip('"').strip("'")
-    # Clean any stray multiple dots or weird symbols that trip up TTS
     polished = re.sub(r"\.{2,}", "।", polished)
     polished = re.sub(r"\s+", " ", polished).strip()
     return polished or narration_tts
@@ -179,14 +178,10 @@ def generate_voiceover_sarvam(narration_tts: str) -> float:
     return duration_sec
 
 
-def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
-    account_id = os.environ["CF_ACCOUNT_ID"].strip()
-    api_token = os.environ["CF_API_TOKEN"].strip()
-    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{CF_MODEL}"
-    headers = {
-        "Authorization": f"Bearer {api_token}",
-        "Content-Type": "application/json",
-    }
+def generate_images_gemini(scenes: list[dict]) -> list[dict]:
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip())
+    SCENES_DIR.mkdir(parents=True, exist_ok=True)
+    output_scenes = []
 
     fallback_scenes = [
         "a vintage CRT television glowing softly in a cozy Indian living room at dusk",
@@ -195,45 +190,28 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
         "an empty wooden bench under a large tree with soft afternoon paper-cutout leaves",
     ]
 
-    SCENES_DIR.mkdir(parents=True, exist_ok=True)
-    output_scenes = []
-
     for idx, scene in enumerate(scenes):
         raw_prompt = str(scene.get("image_prompt", "")).strip()
         if not raw_prompt:
             raw_prompt = fallback_scenes[idx % len(fallback_scenes)]
 
-        full_prompt = f"{STYLE_LOCK}{raw_prompt}"[:CF_MAX_PROMPT_LEN]
-        img_bytes = None
+        full_prompt = f"{STYLE_LOCK}{raw_prompt}"
 
-        for attempt in range(2):
-            payload = {
-                "prompt": full_prompt,
-                "steps": CF_STEPS,
-            }
-            resp = requests.post(url, headers=headers, json=payload, timeout=90)
+        print(f"Generating image {idx + 1}/{len(scenes)} via Gemini Imagen...")
+        result = client.models.generate_images(
+            model=IMAGEN_MODEL,
+            prompt=full_prompt,
+            config=types.GenerateImagesConfig(
+                number_of_images=1,
+                aspect_ratio="9:16",
+                output_mime_type="image/jpeg",
+            ),
+        )
 
-            if resp.ok:
-                content_type = resp.headers.get("Content-Type", "")
-                if "application/json" in content_type:
-                    body = resp.json()
-                    b64_img = body.get("result", {}).get("image") or body.get("image")
-                    if not b64_img:
-                        raise RuntimeError(f"Cloudflare returned no image for scene {idx + 1}: {body}")
-                    img_bytes = base64.b64decode(b64_img)
-                else:
-                    img_bytes = resp.content
-                break
+        if not result.generated_images:
+            raise RuntimeError(f"Gemini Imagen returned no image for scene {idx + 1}")
 
-            if attempt == 0 and ("8007" in resp.text or "NSFW" in resp.text):
-                print(f"NSFW false positive on scene {idx + 1}, retrying with safe fallback prompt...")
-                safe_scene = fallback_scenes[idx % len(fallback_scenes)]
-                full_prompt = f"{STYLE_LOCK}{safe_scene}"[:CF_MAX_PROMPT_LEN]
-                continue
-
-            print(f"CLOUDFLARE ERROR [scene {idx + 1}]: {resp.status_code} {resp.text}")
-            resp.raise_for_status()
-
+        img_bytes = result.generated_images[0].image.image_bytes
         img_path = SCENES_DIR / f"scene_{idx}.jpg"
         img_path.write_bytes(img_bytes)
 
@@ -249,7 +227,7 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
                 "motion": motion,
             }
         )
-        print(f"Generated scene image {idx + 1}/{len(scenes)} via Cloudflare FLUX.1 Schnell.")
+        print(f"Successfully generated scene image {idx + 1}/{len(scenes)}.")
 
     return output_scenes
 
@@ -267,7 +245,7 @@ def main() -> None:
     duration_sec = generate_voiceover_sarvam(clean_narration)
     duration_in_frames = max(300, int((duration_sec + 1.0) * FPS))
 
-    scenes_data = generate_images_cloudflare(plan["scenes"])
+    scenes_data = generate_images_gemini(plan["scenes"])
 
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
     reel_data = {
