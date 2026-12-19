@@ -174,7 +174,7 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
 
         output_scenes.append(
             {
-                "image": f"scenes/scene_{idx}.jpg",
+                "file": f"scenes/scene_{idx}.jpg",
                 "caption": scene.get("caption", ""),
                 "motion": motion,
             }
