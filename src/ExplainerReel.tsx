@@ -8,209 +8,169 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import data from "./data.json";
+import reelData from "../public/reel_data.json";
 
-type WordTiming = { word: string; start: number; end: number };
-type SceneItem = { file: string; motion: string };
+type Scene = {
+  file?: string;
+  image?: string;
+  caption?: string;
+  motion?: string;
+};
 
-export const ExplainerReel: React.FC = () => {
-  const frame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
-  const currentTime = frame / fps;
+type ReelData = {
+  title?: string;
+  audio?: string;
+  scenes?: Scene[];
+};
 
-  const scenes: SceneItem[] = (data as any).scenes || [];
-  const bgmFile: string = (data as any).bgmFile || "";
-  const hookBar: string = (data as any).hookBar || "";
-  const words: WordTiming[] = (data as any).words || [];
+const data = reelData as ReelData;
 
-  const totalScenes = Math.max(scenes.length, 1);
-  const framesPerScene = durationInFrames / totalScenes;
-  const activeIdx = Math.min(Math.floor(frame / framesPerScene), totalScenes - 1);
-  const sceneFrame = frame - activeIdx * framesPerScene;
-  const progress = Math.min(Math.max(sceneFrame / framesPerScene, 0), 1);
-
-  const currentScene = scenes[activeIdx];
-  const motion = currentScene?.motion || "zoom_in";
-
-  // Story-driven animation choreography
-  let scale = 1.08;
-  let translateX = 0;
-  let translateY = 0;
-
+const getMotionStyle = (
+  motion: string | undefined,
+  progress: number
+): React.CSSProperties => {
   switch (motion) {
     case "zoom_in":
-      scale = interpolate(progress, [0, 1], [1.02, 1.18]);
-      break;
+      return {
+        transform: `scale(${interpolate(progress, [0, 1], [1.0, 1.15])})`,
+      };
     case "zoom_out":
-      scale = interpolate(progress, [0, 1], [1.18, 1.02]);
-      break;
+      return {
+        transform: `scale(${interpolate(progress, [0, 1], [1.15, 1.0])})`,
+      };
     case "pan_left":
-      scale = 1.16;
-      translateX = interpolate(progress, [0, 1], [45, -45]);
-      break;
+      return {
+        transform: `scale(1.12) translateX(${interpolate(progress, [0, 1], [3, -3])}%)`,
+      };
     case "pan_right":
-      scale = 1.16;
-      translateX = interpolate(progress, [0, 1], [-45, 45]);
-      break;
+      return {
+        transform: `scale(1.12) translateX(${interpolate(progress, [0, 1], [-3, 3])}%)`,
+      };
     case "tilt_up":
-      scale = 1.16;
-      translateY = interpolate(progress, [0, 1], [45, -45]);
-      break;
+      return {
+        transform: `scale(1.12) translateY(${interpolate(progress, [0, 1], [3, -3])}%)`,
+      };
     case "dramatic_shake": {
-      scale = interpolate(progress, [0, 0.25, 1], [1.05, 1.15, 1.18]);
-      const decay = Math.max(0, 1 - sceneFrame / (fps * 0.6));
-      translateX = Math.sin(sceneFrame * 1.8) * 14 * decay;
-      translateY = Math.cos(sceneFrame * 1.5) * 8 * decay;
-      break;
+      const shake = Math.sin(progress * Math.PI * 10) * 1.2;
+      return {
+        transform: `scale(1.1) translate(${shake}%, ${shake * 0.5}%)`,
+      };
     }
     case "slow_drift":
     default:
-      scale = interpolate(progress, [0, 1], [1.06, 1.12]);
-      translateX = Math.sin(progress * Math.PI) * 18;
-      translateY = Math.cos(progress * Math.PI) * 10;
-      break;
+      return {
+        transform: `scale(${interpolate(progress, [0, 1], [1.02, 1.1])}) translateY(${interpolate(progress, [0, 1], [1, -1])}%)`,
+      };
   }
+};
 
-  // Smooth fade-in and fade-out on each cut
-  const fadeIn = interpolate(sceneFrame, [0, 8], [0, 1], { extrapolateRight: "clamp" });
-  const fadeOut = interpolate(
-    sceneFrame,
-    [framesPerScene - 8, framesPerScene],
-    [1, 0.35],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
-  );
-  const opacity = Math.min(fadeIn, fadeOut);
+export const ExplainerReel: React.FC = () => {
+  const frame = useCurrentFrame();
+  const { durationInFrames } = useVideoConfig();
 
-  // Karaoke 3-word caption chunks
-  const activeWordIdx = words.findIndex(
-    (w) => currentTime >= w.start && currentTime <= w.end + 0.12
+  const scenes = data.scenes ?? [];
+  const totalScenes = Math.max(scenes.length, 1);
+  const framesPerScene = Math.max(Math.floor(durationInFrames / totalScenes), 1);
+
+  const sceneIndex = Math.min(
+    Math.floor(frame / framesPerScene),
+    totalScenes - 1
   );
-  const fallbackIdx =
-    activeWordIdx >= 0
-      ? activeWordIdx
-      : Math.max(
-          0,
-          words.findLastIndex((w) => currentTime >= w.start)
-        );
-  const chunkStart = Math.floor(fallbackIdx / 3) * 3;
-  const visibleWords = words.slice(chunkStart, chunkStart + 3);
+  const currentScene = scenes[sceneIndex];
+  const sceneFrame = frame - sceneIndex * framesPerScene;
+  const progress = Math.min(Math.max(sceneFrame / framesPerScene, 0), 1);
+
+  // Supports both "file" and "image" keys so staticFile never gets undefined
+  const scenePath = currentScene?.file ?? currentScene?.image;
+  const audioPath = data.audio ?? "voiceover.wav";
 
   return (
-    <AbsoluteFill style={{ backgroundColor: "#000000", fontFamily: "sans-serif" }}>
-      {/* Audio */}
-      <Audio src={staticFile("voice.mp3")} volume={1} />
-      {bgmFile && <Audio src={staticFile(bgmFile)} volume={0.14} />}
+    <AbsoluteFill
+      style={{
+        backgroundColor: "#1F2A5A",
+        justifyContent: "center",
+        alignItems: "center",
+        overflow: "hidden",
+        fontFamily: "sans-serif",
+      }}
+    >
+      {audioPath && <Audio src={staticFile(audioPath)} />}
 
-      {/* Center Stage: Animated Story Scenes */}
+      {scenePath && (
+        <Img
+          src={staticFile(scenePath)}
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            ...getMotionStyle(currentScene?.motion, progress),
+          }}
+        />
+      )}
+
+      {/* Subtle bottom gradient for caption readability */}
+      <AbsoluteFill
+        style={{
+          background:
+            "linear-gradient(to top, rgba(31, 42, 90, 0.85) 0%, rgba(31, 42, 90, 0.0) 45%)",
+        }}
+      />
+
+      {/* Top brand badge */}
       <div
         style={{
           position: "absolute",
-          top: 220,
+          top: 60,
           left: 0,
-          width: 1080,
-          height: 1410,
-          overflow: "hidden",
-          backgroundColor: "#0f172a",
+          right: 0,
+          display: "flex",
+          justifyContent: "center",
         }}
       >
-        {currentScene && (
-          <Img
-            src={staticFile(currentScene.file)}
-            style={{
-              width: "100%",
-              height: "100%",
-              objectFit: "cover",
-              objectPosition: "center center",
-              transform: `scale(${scale}) translate(${translateX}px, ${translateY}px)`,
-              opacity,
-            }}
-          />
-        )}
+        <div
+          style={{
+            backgroundColor: "rgba(31, 42, 90, 0.78)",
+            border: "2px solid #F6C445",
+            color: "#F6C445",
+            padding: "10px 26px",
+            borderRadius: 999,
+            fontSize: 28,
+            fontWeight: 700,
+            letterSpacing: 1,
+          }}
+        >
+          @kikokikahani
+        </div>
+      </div>
 
-        {/* Subtle cinematic vignette */}
+      {/* Burned-in Hinglish subtitle */}
+      {currentScene?.caption && (
         <div
           style={{
             position: "absolute",
-            inset: 0,
-            background:
-              "radial-gradient(circle, rgba(0,0,0,0) 58%, rgba(0,0,0,0.45) 100%)",
-            pointerEvents: "none",
-          }}
-        />
-      </div>
-
-      {/* Top Black Hook Bar */}
-      <div
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          width: 1080,
-          height: 220,
-          backgroundColor: "#000000",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: "0 48px",
-          textAlign: "center",
-        }}
-      >
-        <div
-          style={{
-            color: "#FFFFFF",
-            fontSize: 54,
-            fontWeight: 800,
-            lineHeight: 1.15,
+            bottom: 180,
+            left: 60,
+            right: 60,
+            textAlign: "center",
           }}
         >
-          {hookBar}
+          <span
+            style={{
+              display: "inline-block",
+              backgroundColor: "rgba(18, 24, 52, 0.75)",
+              color: "#FFFFFF",
+              padding: "16px 28px",
+              borderRadius: 20,
+              fontSize: 48,
+              fontWeight: 800,
+              lineHeight: 1.25,
+              borderBottom: "4px solid #FF5E5B",
+            }}
+          >
+            {currentScene.caption}
+          </span>
         </div>
-      </div>
-
-      {/* Bottom Black Karaoke Caption Bar */}
-      <div
-        style={{
-          position: "absolute",
-          bottom: 0,
-          left: 0,
-          width: 1080,
-          height: 290,
-          backgroundColor: "#000000",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: "0 40px",
-          textAlign: "center",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            justifyContent: "center",
-            gap: "18px",
-          }}
-        >
-          {visibleWords.map((w, i) => {
-            const globalIdx = chunkStart + i;
-            const isActive = globalIdx === fallbackIdx;
-            return (
-              <span
-                key={`${globalIdx}-${w.word}`}
-                style={{
-                  color: isActive ? "#FACC15" : "#FFFFFF",
-                  fontSize: 64,
-                  fontWeight: 900,
-                  textTransform: "uppercase",
-                  letterSpacing: "1px",
-                }}
-              >
-                {w.word}
-              </span>
-            );
-          })}
-        </div>
-      </div>
+      )}
     </AbsoluteFill>
   );
 };
