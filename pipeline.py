@@ -12,17 +12,11 @@ Channel Style: Relatable Hinglish/Hindi animated storytelling Reels
 Niche: Life lessons, everyday Indian stories, mindset, and trending thoughts
 Tone: Emotional, simple, punchy, conversational Hinglish (Roman Hindi)
 Target length: 25-35 seconds (~65-85 spoken words)
+Colors: Deep midnight (#0B1020), warm amber (#FACC15), electric cyan (#38BDF8), coral (#FB7185), crisp white (#FFFFFF)
 """
 
-CHARACTER_STYLE = (
-    "2D flat cartoon illustration, warm clean line art, Indian young man in his early 20s "
-    "wearing a black jacket over a red t-shirt and blue jeans, dark neat hair, expressive face, "
-    "vibrant Indian evening lighting, no text, no watermark, high quality"
-)
-
 RSS_URL = "https://trends.google.com/trending/rss?geo=IN"
-VOICE = "hi-IN-MadhurNeural"
-IMAGE_MODEL = "gemini-nano-banana-3"  # Or try "gemini-3.1-flash-lite-image"
+VOICE = "hi-IN-MadhurNeural"  # Natural Indian Hindi/Hinglish voice
 
 
 def load_history():
@@ -48,7 +42,8 @@ def get_fresh_trends(history):
     return fresh[:15]
 
 
-def generate_story_plan(client, trends):
+def generate_story_plan(trends):
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     prompt = f"""
 You create viral illustrated Hinglish storytelling Reels with this permanent guide:
 {CHANNEL_THEME}
@@ -64,15 +59,23 @@ Return ONLY valid JSON with this exact schema:
   "seo_title": "catchy title under 65 characters",
   "seo_caption": "2-line engaging Hinglish caption with 4 relevant hashtags",
   "narration": "full spoken script in natural Roman Hinglish (65-85 words, strong opening hook, memorable ending)",
-  "image_prompts": [
-    "scene 1 action & setting description (do NOT include text inside the image)",
-    "scene 2 action & setting description",
-    "scene 3 action & setting description",
-    "scene 4 action & setting description",
-    "scene 5 action & setting description",
-    "scene 6 action & setting description"
+  "scenes": [
+    {{
+      "heading": "2-4 word bold Hinglish headline",
+      "badge": "1-2 word tag (e.g. SACH, LESSON, REALITY, TIP)",
+      "subtext": "short 5-8 word visual takeaway in Hinglish",
+      "accent": "#FACC15",
+      "svg": "<svg viewBox='0 0 400 400' xmlns='http://www.w3.org/2000/svg'>...</svg>"
+    }}
   ]
 }}
+
+Rules for each scene's "svg":
+- Must be valid, self-contained SVG with viewBox="0 0 400 400".
+- Draw a bold, clean flat-vector illustration matching the scene (silhouettes, rising sun, rooftops, clocks, roads, mountains, hearts, arrows, stars, trophies, lightbulbs, etc.) using shapes, paths, circles, lines, and gradients.
+- Use vibrant colors (#FACC15, #38BDF8, #FB7185, #A78BFA, #34D399, #FFFFFF) that pop clearly against a dark #0B1020 background.
+- Do NOT include external image URLs or <text> tags inside the SVG.
+- Include 5 to 6 distinct scenes paced evenly across the narration.
 """
     response = None
     for attempt in range(4):
@@ -92,38 +95,6 @@ Return ONLY valid JSON with this exact schema:
             print(f"Gemini temporary error ({e}). Retrying in {wait_sec}s...")
             time.sleep(wait_sec)
     return json.loads(response.text)
-
-
-def generate_scene_images(client, image_prompts):
-    os.makedirs("public", exist_ok=True)
-    saved_files = []
-
-    for idx, scene_desc in enumerate(image_prompts):
-        full_prompt = f"{CHARACTER_STYLE}, {scene_desc}. Vertical 9:16 portrait composition."
-        response = client.models.generate_content(
-            model=IMAGE_MODEL,
-            contents=full_prompt,
-            config=types.GenerateContentConfig(
-                response_modalities=["IMAGE"],
-            ),
-        )
-
-        image_bytes = None
-        for part in response.candidates[0].content.parts:
-            if getattr(part, "inline_data", None) and part.inline_data.data:
-                image_bytes = part.inline_data.data
-                break
-
-        if not image_bytes:
-            raise RuntimeError(f"No image returned by {IMAGE_MODEL} for scene {idx}.")
-
-        out_path = f"public/scene_{idx}.jpg"
-        with open(out_path, "wb") as img:
-            img.write(image_bytes)
-        saved_files.append(f"scene_{idx}.jpg")
-        print(f"Saved {out_path}")
-
-    return saved_files
 
 
 async def generate_voiceover_with_timings(text, output_path="public/voice.mp3"):
@@ -156,12 +127,9 @@ def main():
     if not trends:
         raise RuntimeError("No fresh trends found.")
 
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    plan = generate_story_plan(client, trends)
-    scene_files = generate_scene_images(client, plan["image_prompts"])
+    plan = generate_story_plan(trends)
     words, duration_sec = asyncio.run(generate_voiceover_with_timings(plan["narration"]))
 
-    plan["sceneFiles"] = scene_files
     plan["words"] = words
     plan["durationSeconds"] = max(duration_sec, 10.0)
 
@@ -182,7 +150,7 @@ def main():
 
     history.append(plan["chosen_topic"])
     save_history(history)
-    print(f"Generated illustrated story for: {plan['chosen_topic']} ({len(scene_files)} scenes)")
+    print(f"Generated animated Hinglish story for: {plan['chosen_topic']} ({len(words)} timed words)")
 
 
 if __name__ == "__main__":
