@@ -31,7 +31,7 @@ jobs:
       - name: Install Node packages
         run: npm install
 
-      - name: Generate trend, script, images, SEO & voiceover
+      - name: Generate trend, script, SEO & voiceover
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
