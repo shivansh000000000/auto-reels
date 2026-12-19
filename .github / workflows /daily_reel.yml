@@ -2,7 +2,10 @@ name: Daily Autonomous Reel
 
 on:
   schedule:
-    - cron: "0 13 * * *"
+    # 3 runs/day spaced evenly for peak IST engagement (UTC = IST minus 5:30)
+    - cron: "0 3 * * *"   # 8:30 AM IST
+    - cron: "0 8 * * *"   # 1:30 PM IST
+    - cron: "0 15 * * *"  # 8:30 PM IST
   workflow_dispatch:
 
 permissions:
@@ -41,6 +44,12 @@ jobs:
 
       - name: Render 9:16 MP4 with Remotion
         run: npm run render
+
+      - name: Publish Reel to Instagram
+        env:
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+        run: python publish.py
 
       - name: Save MP4 & metadata as Release artifact
         uses: actions/upload-artifact@v4
