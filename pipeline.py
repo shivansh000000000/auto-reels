@@ -2,13 +2,14 @@ import base64
 import json
 import os
 import re
+import time
+import urllib.parse
 import wave
 from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
 from google import genai
-from google.genai import types
 
 # --- Configuration ---
 HISTORY_FILE = Path("history.json")
@@ -18,11 +19,13 @@ AUDIO_FILE = PUBLIC_DIR / "voiceover.wav"
 DATA_FILE = PUBLIC_DIR / "reel_data.json"
 META_FILE = Path("out_meta.json")
 
-# Gemini Developer API image generation model (via generate_content)
-IMAGE_MODEL = "gemini-nano-banana-2.1"
+CF_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+CF_MAX_PROMPT_LEN = 2048
+CF_STEPS = 4
 FPS = 30
 
 SARVAM_SPEAKER = os.environ.get("SARVAM_SPEAKER", "shubh_enhi_ads").strip()
+POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
 
 STYLE_LOCK = (
     "A cozy, warm, nostalgic 2D stylized paper-cutout collage illustration and textured storybook aesthetic. "
@@ -30,6 +33,13 @@ STYLE_LOCK = (
     "rich vintage palette with soft amber, terracotta, and deep navy. Expressive, emotional, and cinematic handcrafted feel. "
     "Clear central subject, zero text, zero watermark, zero logos, no typography. Scene: "
 )
+
+FALLBACK_SCENES = [
+    "a vintage CRT television glowing softly in a cozy Indian living room at dusk",
+    "a warm wooden study desk with an old notebook, pencil, and cup of chai by the window",
+    "a nostalgic sunlit rooftop overlooking quiet city rooftops during golden hour",
+    "an empty wooden bench under a large tree with soft afternoon paper-cutout leaves",
+]
 
 MOTIONS = ["gentle_bob", "slow_zoom", "soft_sway", "lean_in"]
 
@@ -99,7 +109,7 @@ Return ONLY valid JSON (no markdown fences) with this exact schema:
 }}
 
 Rules:
-- Provide 8 to 10 scenes covering the full monologue evenly.
+- Provide 7 to 8 scenes covering the full monologue evenly (keeps daily free limits safe).
 - Make sure `highlight_word` appears inside `caption`.
 - Keep every `image_prompt` under 200 characters.
 """
@@ -178,62 +188,114 @@ def generate_voiceover_sarvam(narration_tts: str) -> float:
     return duration_sec
 
 
-def extract_image_bytes(response) -> bytes | None:
-    """Safely extract raw image bytes from a generate_content response."""
-    parts = getattr(response, "parts", None)
-    if not parts and getattr(response, "candidates", None):
-        parts = response.candidates[0].content.parts
-    for part in parts or []:
-        inline = getattr(part, "inline_data", None)
-        if inline and getattr(inline, "data", None):
-            data = inline.data
-            if isinstance(data, str):
-                return base64.b64decode(data)
-            return bytes(data)
-    return None
+def try_cloudflare_image(full_prompt: str, idx: int) -> tuple[bytes | None, bool]:
+    """Returns (image_bytes, quota_exhausted)."""
+    account_id = os.environ.get("CF_ACCOUNT_ID", "").strip()
+    api_token = os.environ.get("CF_API_TOKEN", "").strip()
+    if not account_id or not api_token:
+        return None, True
+
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{CF_MODEL}"
+    headers = {
+        "Authorization": f"Bearer {api_token}",
+        "Content-Type": "application/json",
+    }
+
+    for attempt in range(2):
+        prompt_to_use = full_prompt[:CF_MAX_PROMPT_LEN]
+        if attempt == 1:
+            safe_scene = FALLBACK_SCENES[idx % len(FALLBACK_SCENES)]
+            prompt_to_use = f"{STYLE_LOCK}{safe_scene}"[:CF_MAX_PROMPT_LEN]
+
+        resp = requests.post(url, headers=headers, json={"prompt": prompt_to_use, "steps": CF_STEPS}, timeout=90)
+        if resp.ok:
+            content_type = resp.headers.get("Content-Type", "")
+            if "application/json" in content_type:
+                body = resp.json()
+                b64_img = body.get("result", {}).get("image") or body.get("image")
+                if b64_img:
+                    return base64.b64decode(b64_img), False
+            else:
+                return resp.content, False
+
+        if resp.status_code == 429 or "4006" in resp.text:
+            print(f"Cloudflare daily free quota reached on scene {idx + 1}. Switching to Pollinations fallback.")
+            return None, True
+
+        if attempt == 0 and ("8007" in resp.text or "NSFW" in resp.text):
+            print(f"Cloudflare NSFW false positive on scene {idx + 1}, retrying with safe fallback prompt...")
+            continue
+
+        print(f"Cloudflare failed on scene {idx + 1}: {resp.status_code}. Switching to Pollinations fallback.")
+        return None, False
+
+    return None, False
 
 
-def generate_images_gemini(scenes: list[dict]) -> list[dict]:
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip())
+def try_pollinations_image(full_prompt: str, idx: int, last_classic_call: float) -> tuple[bytes | None, float]:
+    encoded = urllib.parse.quote(full_prompt[:900], safe="")
+
+    # Tier 2: Authenticated gen.pollinations.ai (only if POLLINATIONS_API_KEY is set)
+    if POLLINATIONS_API_KEY:
+        auth_url = f"https://gen.pollinations.ai/image/{encoded}?width=768&height=1344&model=flux&nologo=true"
+        headers = {"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}
+        try:
+            resp = requests.get(auth_url, headers=headers, timeout=120)
+            if resp.ok and resp.content and resp.headers.get("Content-Type", "").startswith("image/"):
+                print(f"Generated scene {idx + 1} via Pollinations (authenticated).")
+                return resp.content, last_classic_call
+            print(f"Pollinations authenticated failed ({resp.status_code}), trying free Classic endpoint...")
+        except Exception as exc:
+            print(f"Pollinations authenticated error: {exc}")
+
+    # Tier 3: Zero-key Classic endpoint (1 image / 45s per IP)
+    if last_classic_call > 0:
+        elapsed = time.time() - last_classic_call
+        if elapsed < 47:
+            wait_sec = 47 - elapsed
+            print(f"Waiting {wait_sec:.0f}s to respect Pollinations Classic free rate limit...")
+            time.sleep(wait_sec)
+
+    classic_url = f"https://image.pollinations.ai/prompt/{encoded}?width=432&height=768&nologo=true"
+    for attempt in range(2):
+        try:
+            resp = requests.get(classic_url, timeout=120)
+            last_classic_call = time.time()
+            if resp.ok and resp.content and resp.headers.get("Content-Type", "").startswith("image/"):
+                print(f"Generated scene {idx + 1} via Pollinations Classic (free).")
+                return resp.content, last_classic_call
+            print(f"Pollinations Classic attempt {attempt + 1} returned {resp.status_code}.")
+            if attempt == 0:
+                time.sleep(47)
+        except Exception as exc:
+            print(f"Pollinations Classic error on attempt {attempt + 1}: {exc}")
+            if attempt == 0:
+                time.sleep(47)
+
+    return None, last_classic_call
+
+
+def generate_images_with_fallback(scenes: list[dict]) -> list[dict]:
     SCENES_DIR.mkdir(parents=True, exist_ok=True)
     output_scenes = []
-
-    fallback_scenes = [
-        "a vintage CRT television glowing softly in a cozy Indian living room at dusk",
-        "a warm wooden study desk with an old notebook, pencil, and cup of chai by the window",
-        "a nostalgic sunlit rooftop overlooking quiet city rooftops during golden hour",
-        "an empty wooden bench under a large tree with soft afternoon paper-cutout leaves",
-    ]
+    cf_quota_exhausted = False
+    last_classic_call = 0.0
 
     for idx, scene in enumerate(scenes):
-        raw_prompt = str(scene.get("image_prompt", "")).strip()
-        if not raw_prompt:
-            raw_prompt = fallback_scenes[idx % len(fallback_scenes)]
-
+        raw_prompt = str(scene.get("image_prompt", "")).strip() or FALLBACK_SCENES[idx % len(FALLBACK_SCENES)]
         full_prompt = f"{STYLE_LOCK}{raw_prompt}"
         img_bytes = None
 
-        for attempt in range(2):
-            print(f"Generating image {idx + 1}/{len(scenes)} via {IMAGE_MODEL}...")
-            response = client.models.generate_content(
-                model=IMAGE_MODEL,
-                contents=full_prompt,
-                config=types.GenerateContentConfig(
-                    response_modalities=["IMAGE"],
-                    image_config=types.ImageConfig(
-                        aspect_ratio="9:16",
-                    ),
-                ),
-            )
-            img_bytes = extract_image_bytes(response)
+        if not cf_quota_exhausted:
+            img_bytes, cf_quota_exhausted = try_cloudflare_image(full_prompt, idx)
             if img_bytes:
-                break
-            if attempt == 0:
-                print(f"No image returned for scene {idx + 1}, retrying with safe fallback prompt...")
-                full_prompt = f"{STYLE_LOCK}{fallback_scenes[idx % len(fallback_scenes)]}"
+                print(f"Generated scene image {idx + 1}/{len(scenes)} via Cloudflare FLUX.1 Schnell.")
+
+        if img_bytes is None:
+            img_bytes, last_classic_call = try_pollinations_image(full_prompt, idx, last_classic_call)
 
         if not img_bytes:
-            raise RuntimeError(f"Gemini ({IMAGE_MODEL}) returned no image data for scene {idx + 1}")
+            raise RuntimeError(f"All free image providers failed for scene {idx + 1}.")
 
         img_path = SCENES_DIR / f"scene_{idx}.jpg"
         img_path.write_bytes(img_bytes)
@@ -250,7 +312,6 @@ def generate_images_gemini(scenes: list[dict]) -> list[dict]:
                 "motion": motion,
             }
         )
-        print(f"Successfully generated scene image {idx + 1}/{len(scenes)}.")
 
     return output_scenes
 
@@ -268,7 +329,7 @@ def main() -> None:
     duration_sec = generate_voiceover_sarvam(clean_narration)
     duration_in_frames = max(300, int((duration_sec + 1.0) * FPS))
 
-    scenes_data = generate_images_gemini(plan["scenes"])
+    scenes_data = generate_images_with_fallback(plan["scenes"])
 
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
     reel_data = {
