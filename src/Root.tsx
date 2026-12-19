@@ -1,16 +1,18 @@
+import React from "react";
 import { Composition } from "remotion";
 import { ExplainerReel } from "./ExplainerReel";
-import data from "./data.json";
+import reelData from "../public/reel_data.json";
 
-const FPS = 30;
-const durationInFrames = Math.max(90, Math.ceil((data.durationSeconds || 30) * FPS));
+const FPS = (reelData as { fps?: number }).fps ?? 30;
+const DURATION_IN_FRAMES =
+  (reelData as { duration_in_frames?: number }).duration_in_frames ?? 900;
 
 export const RemotionRoot: React.FC = () => {
   return (
     <Composition
       id="ExplainerReel"
       component={ExplainerReel}
-      durationInFrames={durationInFrames}
+      durationInFrames={DURATION_IN_FRAMES}
       fps={FPS}
       width={1080}
       height={1920}
