@@ -207,7 +207,12 @@ def try_cloudflare_image(full_prompt: str, idx: int) -> tuple[bytes | None, bool
             safe_scene = FALLBACK_SCENES[idx % len(FALLBACK_SCENES)]
             prompt_to_use = f"{STYLE_LOCK}{safe_scene}"[:CF_MAX_PROMPT_LEN]
 
-        resp = requests.post(url, headers=headers, json={"prompt": prompt_to_use, "steps": CF_STEPS}, timeout=90)
+        resp = requests.post(
+            url,
+            headers=headers,
+            json={"prompt": prompt_to_use, "steps": CF_STEPS},
+            timeout=90,
+        )
         if resp.ok:
             content_type = resp.headers.get("Content-Type", "")
             if "application/json" in content_type:
@@ -219,7 +224,7 @@ def try_cloudflare_image(full_prompt: str, idx: int) -> tuple[bytes | None, bool
                 return resp.content, False
 
         if resp.status_code == 429 or "4006" in resp.text:
-            print(f"Cloudflare daily free quota reached on scene {idx + 1}. Switching to Pollinations fallback.")
+            print(f"Cloudflare daily quota reached on scene {idx + 1}. Switching to Pollinations fallback.")
             return None, True
 
         if attempt == 0 and ("8007" in resp.text or "NSFW" in resp.text):
@@ -232,54 +237,40 @@ def try_cloudflare_image(full_prompt: str, idx: int) -> tuple[bytes | None, bool
     return None, False
 
 
-def try_pollinations_image(full_prompt: str, idx: int, last_classic_call: float) -> tuple[bytes | None, float]:
+def try_pollinations_image(full_prompt: str, idx: int) -> bytes | None:
+    if not POLLINATIONS_API_KEY:
+        print("POLLINATIONS_API_KEY is not set in environment.")
+        return None
+
     encoded = urllib.parse.quote(full_prompt[:900], safe="")
+    url = f"https://gen.pollinations.ai/image/{encoded}?width=768&height=1344&model=flux&nologo=true"
+    headers = {"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}
 
-    # Tier 2: Authenticated gen.pollinations.ai (only if POLLINATIONS_API_KEY is set)
-    if POLLINATIONS_API_KEY:
-        auth_url = f"https://gen.pollinations.ai/image/{encoded}?width=768&height=1344&model=flux&nologo=true"
-        headers = {"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}
-        try:
-            resp = requests.get(auth_url, headers=headers, timeout=120)
-            if resp.ok and resp.content and resp.headers.get("Content-Type", "").startswith("image/"):
-                print(f"Generated scene {idx + 1} via Pollinations (authenticated).")
-                return resp.content, last_classic_call
-            print(f"Pollinations authenticated failed ({resp.status_code}), trying free Classic endpoint...")
-        except Exception as exc:
-            print(f"Pollinations authenticated error: {exc}")
-
-    # Tier 3: Zero-key Classic endpoint (1 image / 45s per IP)
-    if last_classic_call > 0:
-        elapsed = time.time() - last_classic_call
-        if elapsed < 47:
-            wait_sec = 47 - elapsed
-            print(f"Waiting {wait_sec:.0f}s to respect Pollinations Classic free rate limit...")
-            time.sleep(wait_sec)
-
-    classic_url = f"https://image.pollinations.ai/prompt/{encoded}?width=432&height=768&nologo=true"
     for attempt in range(2):
         try:
-            resp = requests.get(classic_url, timeout=120)
-            last_classic_call = time.time()
+            resp = requests.get(url, headers=headers, timeout=120)
             if resp.ok and resp.content and resp.headers.get("Content-Type", "").startswith("image/"):
-                print(f"Generated scene {idx + 1} via Pollinations Classic (free).")
-                return resp.content, last_classic_call
-            print(f"Pollinations Classic attempt {attempt + 1} returned {resp.status_code}.")
-            if attempt == 0:
-                time.sleep(47)
-        except Exception as exc:
-            print(f"Pollinations Classic error on attempt {attempt + 1}: {exc}")
-            if attempt == 0:
-                time.sleep(47)
+                print(f"Generated scene {idx + 1} via Pollinations (authenticated).")
+                return resp.content
 
-    return None, last_classic_call
+            print(f"Pollinations attempt {attempt + 1} failed: {resp.status_code} {resp.text[:200]}")
+            if resp.status_code == 429 and attempt == 0:
+                retry_after = int(resp.headers.get("Retry-After", "10"))
+                time.sleep(min(retry_after, 30))
+                continue
+            break
+        except Exception as exc:
+            print(f"Pollinations error on attempt {attempt + 1}: {exc}")
+            if attempt == 0:
+                time.sleep(5)
+
+    return None
 
 
 def generate_images_with_fallback(scenes: list[dict]) -> list[dict]:
     SCENES_DIR.mkdir(parents=True, exist_ok=True)
     output_scenes = []
     cf_quota_exhausted = False
-    last_classic_call = 0.0
 
     for idx, scene in enumerate(scenes):
         raw_prompt = str(scene.get("image_prompt", "")).strip() or FALLBACK_SCENES[idx % len(FALLBACK_SCENES)]
@@ -292,10 +283,10 @@ def generate_images_with_fallback(scenes: list[dict]) -> list[dict]:
                 print(f"Generated scene image {idx + 1}/{len(scenes)} via Cloudflare FLUX.1 Schnell.")
 
         if img_bytes is None:
-            img_bytes, last_classic_call = try_pollinations_image(full_prompt, idx, last_classic_call)
+            img_bytes = try_pollinations_image(full_prompt, idx)
 
         if not img_bytes:
-            raise RuntimeError(f"All free image providers failed for scene {idx + 1}.")
+            raise RuntimeError(f"All image providers failed for scene {idx + 1}.")
 
         img_path = SCENES_DIR / f"scene_{idx}.jpg"
         img_path.write_bytes(img_bytes)
