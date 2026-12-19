@@ -22,25 +22,16 @@ CF_MAX_PROMPT_LEN = 2048
 CF_STEPS = 4
 FPS = 30
 
-# Locked visual identity prepended to EVERY image prompt.
-# Avoids the words "Kiko" and "mascot" so FLUX never draws a fox/dog.
-CHARACTER_LOCK = (
-    "Clean stylized 2D comic-illustrated animation frame of a 19-year-old human Indian boy, "
-    "warm brown skin, messy short black hair, round black-rimmed glasses, wearing a mustard yellow "
-    "hoodie (#F6C445) in a warm sunset / moody midnight navy (#1F2A5A) Indian rooftop, street, or "
-    "neighborhood setting with expressive emotional lighting. "
-    "Human boy only, no animals, no animal ears, no text, no watermark. Scene: "
+# Override anytime via GitHub Actions secret SARVAM_SPEAKER
+SARVAM_SPEAKER = os.environ.get("SARVAM_SPEAKER", "shubh_enhi_ads").strip()
+
+STYLE_LOCK = (
+    "Warm nostalgic paper-cutout collage illustration, textured craft paper and soft felt aesthetic, "
+    "subtle torn-paper edges, warm golden sunset and vintage cream tones, soft shadows, cozy storytelling mood, "
+    "centered subject, no text, no watermark, no logos. Scene: "
 )
 
-MOTIONS = [
-    "zoom_in",
-    "zoom_out",
-    "pan_left",
-    "pan_right",
-    "tilt_up",
-    "dramatic_shake",
-    "slow_drift",
-]
+MOTIONS = ["gentle_bob", "slow_zoom", "soft_sway", "lean_in"]
 
 
 def load_history() -> list:
@@ -65,43 +56,52 @@ def get_wav_duration_seconds(path: Path) -> float:
 
 def generate_plan(recent_topics: list[str]) -> dict:
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip())
-    avoid_list = ", ".join(recent_topics[-15:]) if recent_topics else "none yet"
+    avoid_list = ", ".join(recent_topics[-25:]) if recent_topics else "none yet"
 
     prompt = f"""
-You are the writer for "Kiko Ki Kahani" (@kikokikahani), an Instagram Reels storytelling page
-for young adults (18-25) in India.
+You are a senior Hindi/Hinglish storyteller writing for "Kiko Ki Kahani" (@kikokikahani),
+an Instagram Reels page built around nostalgic, deeply relatable storytelling for 18-26 year olds in India.
 
-Write ONE original, emotionally powerful, poetic Hinglish monologue **STRICTLY FOR AN INSTAGRAM REEL**
-(do NOT write a YouTube script, blog post, or podcast—make it punchy, scroll-stopping, visual, and
-built specifically for vertical short-form Reel viewing).
-
-Creative freedom:
-- You are NOT bound to rigid timestamps or a formulaic checklist—let the emotion and pacing breathe naturally.
-- Capture the raw, relatable, introspective Indian storytelling vibe (like "Maine bas itna dekha hai..."),
-  using poetic repetition (for example repeating "Maine dekha hai...", "Log kehte hain...", or "Kabhi mehsoos kiya hai...")
-  to build emotional weight about real life, friendships, family, love, dreams, silence, or growing up.
-- End on a memorable, lingering final line that hits hard (keep it natural and authentic to a Reel).
+Pick ONE nostalgic cartoon, game, childhood character, or 2010s memory that Indians grew up with—rotate freely across
+topics like: Oggy and the Cockroaches, Mr. Bean & his teddy, Chhota Bheem / Dholakpur, Doraemon / Nobita, Shinchan / Shiro,
+Clash of Clans Builder, Tom & Jerry, Ben 10, Pokémon, Courage the Cowardly Dog, Power Rangers, old Nokia games,
+cyber cafes, school last bench, childhood cricket bat, evening TV cartoons, etc.
 
 Avoid repeating these recent topics: {avoid_list}
 
+STORYTELLING FORMULA:
+1. Start with that familiar nostalgic character, sidekick, or childhood memory.
+2. Describe the quiet, overlooked effort, loyalty, or joy we took completely for granted back then.
+3. Slowly shift into a quiet ache—we grew up, closed the screen, and moved on.
+4. End on ONE sharp, simple real-life parallel ("Bilkul un logon ki tarah jinke paas hum saalon se laute nahi...").
+
+VOICE & HINDI ACCURACY RULES:
+- Calm, intimate, reflective—like a real human talking softly late at night.
+- Write `narration_tts` in clean, natural spoken Devanagari Hindi (keep only simple everyday English nouns in English letters if needed, or write them clearly in Devanagari so TTS pronounces them smoothly).
+- ZERO grammar mistakes: double-check gender agreement (था/थी, रहा/रही, करता/करती), plural forms, and every matra.
+- Use clean commas (`,`) and purna virams (`।`) for breathing pauses. Do NOT spam `...` (it sounds glitchy in TTS).
+- BANNED: fairy-tale morals, "believe in yourself", "time heals", childish rhymes, or generic motivational quotes.
+
 Return ONLY valid JSON (no markdown fences) with this exact schema:
 {{
-  "topic": "Short internal topic label",
-  "title": "Short scroll-stopping Hinglish top hook (max 45 chars, e.g. 'Maine bas itna dekha hai')",
-  "caption": "Relatable 1-2 line Hinglish caption ending with a soft question for comments + 5 hashtags including #KikoKiKahani",
-  "narration_tts": "Complete spoken Hinglish monologue written strictly for an Instagram Reel. Use Devanagari Hindi for Hindi words and English letters for natural English words. Raw, poetic, deep, conversational, not robotic or preachy.",
+  "topic": "Short topic label (e.g. 'Mr Bean Teddy', 'Doraemon Pocket', 'Oggy House')",
+  "title": "Short nostalgic hook (max 42 chars, e.g. 'Hum sabne usse bhula diya')",
+  "caption": "2-line emotional Hinglish caption ending with a soft question for comments + 5 hashtags including #KikoKiKahani",
+  "narration_tts": "Complete spoken Hindi/Hinglish monologue (95-115 words) written cleanly for voiceover with commas and '।' pauses.",
   "scenes": [
     {{
-      "caption": "Short 4-7 word Hinglish subtitle phrase matching that line",
-      "image_prompt": "Describe ONLY the boy's pose, facial expression, action, and Indian setting (e.g. 'standing alone on a rooftop at sunset looking over city lights, calm determined face, warm orange and purple sky'). Do NOT mention any character name, mascot, animal, or text.",
-      "motion": "one of: zoom_in, zoom_out, pan_left, pan_right, tilt_up, dramatic_shake, slow_drift"
+      "caption": "Short 2-4 word Hinglish subtitle phrase matching this beat",
+      "highlight_word": "ONE word from caption to highlight in red",
+      "image_prompt": "Describe a nostalgic, copyright-safe visual metaphor or cozy stylized scene matching this exact line (e.g. 'a small stitched brown teddy bear sitting alone on a wooden windowsill in warm afternoon sunlight'). Keep it simple, warm, and free of text.",
+      "motion": "one of: gentle_bob, slow_zoom, soft_sway, lean_in"
     }}
   ]
 }}
 
 Rules:
-- Provide 8 to 10 scenes that match the emotional flow of the narration line by line.
-- Keep every "image_prompt" under 220 characters describing ONLY pose, expression, and setting.
+- Provide 8 to 10 scenes covering the full monologue evenly.
+- Make sure `highlight_word` appears inside `caption`.
+- Keep every `image_prompt` under 200 characters.
 """
 
     resp = client.models.generate_content(
@@ -118,6 +118,33 @@ Rules:
     return plan
 
 
+def polish_hindi_narration(narration_tts: str) -> str:
+    """Dedicated proofreading pass so Sarvam AI reads clean, error-free Hindi."""
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip())
+    proof_prompt = f"""
+You are a native Hindi copy-editor and voiceover director.
+Proofread and polish this voiceover script so that a Hindi TTS voice reads it smoothly with zero mistakes:
+
+1. Fix ANY Hindi grammar error, wrong matra, nukta, or gender/verb agreement (था/थी, रहा/रही, करता/करती, अपना/अपनी).
+2. Replace awkward literal translations or weird spellings with natural, everyday spoken Hindi.
+3. Replace excessive ellipses (`...`) with clean commas (`,`) or purna virams (`।`) for natural breathing pauses.
+4. Keep the exact same meaning, emotion, and word count—do NOT add extra intro/outro lines.
+5. Return ONLY the final polished script text (no quotes, no explanations, no markdown).
+
+Script:
+{narration_tts}
+"""
+    resp = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=proof_prompt,
+    )
+    polished = resp.text.strip().strip('"').strip("'")
+    # Clean any stray multiple dots or weird symbols that trip up TTS
+    polished = re.sub(r"\.{2,}", "।", polished)
+    polished = re.sub(r"\s+", " ", polished).strip()
+    return polished or narration_tts
+
+
 def generate_voiceover_sarvam(narration_tts: str) -> float:
     api_key = os.environ["SARVAM_API_KEY"].strip()
     url = "https://api.sarvam.ai/text-to-speech"
@@ -129,8 +156,8 @@ def generate_voiceover_sarvam(narration_tts: str) -> float:
         "text": narration_tts[:2500],
         "target_language_code": "hi-IN",
         "model": "bulbul:v4-flash",
-        "speaker": "shubh_enhi_ads",
-        "pace": 0.96,
+        "speaker": SARVAM_SPEAKER,
+        "pace": 0.92,
         "pitch": 0.0,
         "loudness": 1.0,
         "speech_sample_rate": 22050,
@@ -148,7 +175,7 @@ def generate_voiceover_sarvam(narration_tts: str) -> float:
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
     AUDIO_FILE.write_bytes(base64.b64decode(audios[0]))
     duration_sec = get_wav_duration_seconds(AUDIO_FILE)
-    print(f"Generated voiceover via Sarvam AI ({duration_sec:.2f}s).")
+    print(f"Generated voiceover via Sarvam AI ({duration_sec:.2f}s, speaker={SARVAM_SPEAKER}).")
     return duration_sec
 
 
@@ -162,10 +189,10 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
     }
 
     fallback_scenes = [
-        "standing on a sunlit rooftop overlooking a quiet Indian city skyline at sunset, warm orange sky",
-        "sitting at a wooden desk by an open window with a ceramic chai mug and notebook, calm afternoon light",
-        "walking down a peaceful tree-lined Indian street during golden hour, soft warm shadows",
-        "looking out over a balcony railing at evening city lights, serene thoughtful mood",
+        "a vintage CRT television glowing softly in a cozy Indian living room at dusk",
+        "a warm wooden study desk with an old notebook, pencil, and cup of chai by the window",
+        "a nostalgic sunlit rooftop overlooking quiet city rooftops during golden hour",
+        "an empty wooden bench under a large tree with soft afternoon paper-cutout leaves",
     ]
 
     SCENES_DIR.mkdir(parents=True, exist_ok=True)
@@ -173,11 +200,10 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
 
     for idx, scene in enumerate(scenes):
         raw_prompt = str(scene.get("image_prompt", "")).strip()
-        raw_prompt = re.sub(r"\b(kiko|mascot)\b", "", raw_prompt, flags=re.IGNORECASE).strip()
         if not raw_prompt:
             raw_prompt = fallback_scenes[idx % len(fallback_scenes)]
 
-        full_prompt = f"{CHARACTER_LOCK}{raw_prompt}"[:CF_MAX_PROMPT_LEN]
+        full_prompt = f"{STYLE_LOCK}{raw_prompt}"[:CF_MAX_PROMPT_LEN]
         img_bytes = None
 
         for attempt in range(2):
@@ -202,7 +228,7 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
             if attempt == 0 and ("8007" in resp.text or "NSFW" in resp.text):
                 print(f"NSFW false positive on scene {idx + 1}, retrying with safe fallback prompt...")
                 safe_scene = fallback_scenes[idx % len(fallback_scenes)]
-                full_prompt = f"{CHARACTER_LOCK}{safe_scene}"[:CF_MAX_PROMPT_LEN]
+                full_prompt = f"{STYLE_LOCK}{safe_scene}"[:CF_MAX_PROMPT_LEN]
                 continue
 
             print(f"CLOUDFLARE ERROR [scene {idx + 1}]: {resp.status_code} {resp.text}")
@@ -211,14 +237,15 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
         img_path = SCENES_DIR / f"scene_{idx}.jpg"
         img_path.write_bytes(img_bytes)
 
-        motion = scene.get("motion", MOTIONS[idx % len(MOTIONS)])
+        motion = str(scene.get("motion", MOTIONS[idx % len(MOTIONS)])).strip().lower()
         if motion not in MOTIONS:
             motion = MOTIONS[idx % len(MOTIONS)]
 
         output_scenes.append(
             {
                 "file": f"scenes/scene_{idx}.jpg",
-                "caption": scene.get("caption", ""),
+                "caption": str(scene.get("caption", "")).strip(),
+                "highlight_word": str(scene.get("highlight_word", "")).strip(),
                 "motion": motion,
             }
         )
@@ -232,10 +259,13 @@ def main() -> None:
     recent_topics = [item.get("topic", "") for item in history if isinstance(item, dict)]
 
     plan = generate_plan(recent_topics)
-    print(f"Generated script for topic: {plan.get('topic')}")
+    print(f"Generated nostalgic script for topic: {plan.get('topic')}")
 
-    duration_sec = generate_voiceover_sarvam(plan["narration_tts"])
-    duration_in_frames = max(300, int((duration_sec + 0.6) * FPS))
+    clean_narration = polish_hindi_narration(plan["narration_tts"])
+    print("Proofread Hindi narration for clean TTS delivery.")
+
+    duration_sec = generate_voiceover_sarvam(clean_narration)
+    duration_in_frames = max(300, int((duration_sec + 1.0) * FPS))
 
     scenes_data = generate_images_cloudflare(plan["scenes"])
 
@@ -244,7 +274,7 @@ def main() -> None:
         "title": plan["title"],
         "audio": "voiceover.wav",
         "fps": FPS,
-        "duration_in_seconds": round(duration_sec + 0.6, 2),
+        "duration_in_seconds": round(duration_sec + 1.0, 2),
         "duration_in_frames": duration_in_frames,
         "scenes": scenes_data,
     }
