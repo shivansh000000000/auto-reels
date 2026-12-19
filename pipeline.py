@@ -2,155 +2,148 @@ import asyncio
 import json
 import os
 import time
-import feedparser
 import edge_tts
 from google import genai
 from google.genai import types
 
-CHANNEL_THEME = """
-Channel Style: Relatable Hinglish/Hindi animated storytelling Reels
-Niche: Life lessons, everyday Indian stories, mindset, and trending thoughts
-Tone: Emotional, simple, punchy, conversational Hinglish (Roman Hindi)
-Target length: 25-35 seconds (~65-85 spoken words)
-Colors: Deep midnight (#0B1020), warm amber (#FACC15), electric cyan (#38BDF8), coral (#FB7185), crisp white (#FFFFFF)
-"""
+# Change this single line whenever you want a Reel on a new topic
+STORY_TOPIC = "Log tabhi sunte hain jab tum chup ho kar mehnat karte ho — late-night overthinking to self-belief"
 
-RSS_URL = "https://trends.google.com/trending/rss?geo=IN"
-VOICE = "hi-IN-MadhurNeural"  # Natural Indian Hindi/Hinglish voice
+VOICE = "hi-IN-MadhurNeural"
+VOICE_RATE = "-6%"
 
-
-def load_history():
-    if os.path.exists("history.json"):
-        with open("history.json", "r", encoding="utf-8") as f:
-            return json.load(f)
-    return []
+# Actual mood descriptions so Gemini picks the right track from public/bgm/
+BGM_MOODS = {
+    "lofi_beat.mp3": "soft chill lo-fi Rhodes/keys beat (best for quiet hustle, study desk, focus, self-improvement)",
+    "sad_piano.mp3": "gentle emotional solo piano (best for late-night overthinking, regret, harsh reality, emotional hook)",
+    "acoustic_guitar.mp3": "uplifting acoustic guitar with light harmonies (best for warm storytelling, friendship, nostalgia, hope)",
+    "cinematic_piano.mp3": "warm electric guitar and atmospheric pads (best for motivation, mindset shift, rising determination)",
+    "indian_flute.mp3": "deep reflective ambient piano (best for deep life lessons, quiet wisdom, emotional closure)",
+}
 
 
-def save_history(history):
-    with open("history.json", "w", encoding="utf-8") as f:
-        json.dump(history[-200:], f, indent=2)
+def get_uploaded_scenes():
+    folder = "public/scenes"
+    valid_ext = (".png", ".jpg", ".jpeg", ".webp")
+    if not os.path.isdir(folder):
+        raise FileNotFoundError("public/scenes folder not found. Upload 01..12 images first.")
+    files = sorted(f for f in os.listdir(folder) if f.lower().endswith(valid_ext))
+    if not files:
+        raise ValueError("No scene images found in public/scenes/.")
+    return [f"scenes/{f}" for f in files]
 
 
-def get_fresh_trends(history):
-    feed = feedparser.parse(RSS_URL)
-    seen = set(h.lower() for h in history)
-    fresh = []
-    for entry in feed.entries[:25]:
-        title = entry.title.strip()
-        if title.lower() not in seen:
-            fresh.append(title)
-    return fresh[:15]
+def get_uploaded_bgm():
+    folder = "public/bgm"
+    if not os.path.isdir(folder):
+        return []
+    return sorted(f for f in os.listdir(folder) if f.lower().endswith(".mp3"))
 
 
-def generate_story_plan(trends):
+def generate_story_script(num_scenes, bgm_files):
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    if bgm_files:
+        bgm_list = [f"{f}: {BGM_MOODS.get(f, 'instrumental background music')}" for f in bgm_files]
+        bgm_block = "Available background music tracks:\n- " + "\n- ".join(bgm_list)
+    else:
+        bgm_block = "No background music available."
+
     prompt = f"""
-You create viral illustrated Hinglish storytelling Reels with this permanent guide:
-{CHANNEL_THEME}
+You write emotional, high-retention Hinglish storytelling Reels (relatable Indian life lessons starring a mascot named Kiko).
+Topic / Mood: {STORY_TOPIC}
+Number of visual scenes uploaded: {num_scenes}
+{bgm_block}
 
-Here are today's fresh trending topics in India:
-{json.dumps(trends, indent=2)}
+Write a 25-32 second voiceover script (roughly 65-80 spoken words) in natural Roman Hinglish that flows from hook -> struggle -> turning point -> emotional closure.
 
-Pick the single BEST topic that can be turned into a relatable, emotional 25-35 second story or life lesson.
 Return ONLY valid JSON with this exact schema:
 {{
-  "chosen_topic": "exact topic from the list",
   "hook_bar": "short catchy top bar title in Hinglish (max 6 words, 1 emoji)",
-  "seo_title": "catchy title under 65 characters",
+  "seo_title": "catchy YouTube Shorts title under 65 characters",
   "seo_caption": "2-line engaging Hinglish caption with 4 relevant hashtags",
-  "narration": "full spoken script in natural Roman Hinglish (65-85 words, strong opening hook, memorable ending)",
-  "scenes": [
-    {{
-      "heading": "2-4 word bold Hinglish headline",
-      "badge": "1-2 word tag (e.g. SACH, LESSON, REALITY, TIP)",
-      "subtext": "short 5-8 word visual takeaway in Hinglish",
-      "accent": "#FACC15",
-      "svg": "<svg viewBox='0 0 400 400' xmlns='http://www.w3.org/2000/svg'>...</svg>"
-    }}
-  ]
+  "narration": "full spoken script in natural Roman Hinglish (65-80 words, strong hook, emotional ending)",
+  "bgm_file": "exact filename from the available background music list that best matches this story's mood, or empty string"
 }}
-
-Rules for each scene's "svg":
-- Must be valid, self-contained SVG with viewBox="0 0 400 400".
-- Draw a bold, clean flat-vector illustration matching the scene (silhouettes, rising sun, rooftops, clocks, roads, mountains, hearts, arrows, stars, trophies, lightbulbs, etc.) using shapes, paths, circles, lines, and gradients.
-- Use vibrant colors (#FACC15, #38BDF8, #FB7185, #A78BFA, #34D399, #FFFFFF) that pop clearly against a dark #0B1020 background.
-- Do NOT include external image URLs or <text> tags inside the SVG.
-- Include 5 to 6 distinct scenes paced evenly across the narration.
 """
-    response = None
     for attempt in range(4):
         try:
             response = client.models.generate_content(
                 model="gemini-3.8-flash",
                 contents=prompt,
                 config=types.GenerateContentConfig(
-                    response_mime_type="application/json"
+                    response_mime_type="application/json",
+                    temperature=0.8,
                 ),
             )
-            break
+            return json.loads(response.text)
         except Exception as e:
             if attempt == 3:
                 raise
-            wait_sec = 10 * (attempt + 1)
-            print(f"Gemini temporary error ({e}). Retrying in {wait_sec}s...")
-            time.sleep(wait_sec)
-    return json.loads(response.text)
+            print(f"Gemini retry {attempt + 1}/4 after error: {e}")
+            time.sleep(3 * (attempt + 1))
 
 
-async def generate_voiceover_with_timings(text, output_path="public/voice.mp3"):
+async def generate_voiceover_with_timings(text):
     os.makedirs("public", exist_ok=True)
-    communicate = edge_tts.Communicate(text, VOICE, boundary="WordBoundary")
+    audio_path = "public/voice.mp3"
+    communicate = edge_tts.Communicate(text, VOICE, rate=VOICE_RATE, boundary="WordBoundary")
+
     words = []
-    last_end_sec = 0.0
+    audio_chunks = bytearray()
+    last_end = 0.0
 
-    with open(output_path, "wb") as audio_file:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_file.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                start_sec = chunk["offset"] / 10_000_000
-                dur_sec = chunk["duration"] / 10_000_000
-                end_sec = start_sec + dur_sec
-                words.append({
-                    "word": chunk["text"],
-                    "start": round(start_sec, 3),
-                    "end": round(end_sec, 3),
-                })
-                last_end_sec = max(last_end_sec, end_sec)
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            audio_chunks.extend(chunk["data"])
+        elif chunk["type"] == "WordBoundary":
+            start = chunk["offset"] / 10_000_000
+            duration = chunk["duration"] / 10_000_000
+            end = start + duration
+            words.append({"word": chunk["text"], "start": round(start, 3), "end": round(end, 3)})
+            last_end = max(last_end, end)
 
-    return words, round(last_end_sec + 0.8, 2)
+    with open(audio_path, "wb") as f:
+        f.write(audio_chunks)
+
+    return words, round(last_end + 0.6, 2)
 
 
 def main():
-    history = load_history()
-    trends = get_fresh_trends(history)
-    if not trends:
-        raise RuntimeError("No fresh trends found.")
-
-    plan = generate_story_plan(trends)
+    scene_files = get_uploaded_scenes()
+    bgm_files = get_uploaded_bgm()
+    plan = generate_story_script(len(scene_files), bgm_files)
     words, duration_sec = asyncio.run(generate_voiceover_with_timings(plan["narration"]))
 
-    plan["words"] = words
-    plan["durationSeconds"] = max(duration_sec, 10.0)
+    chosen_bgm = plan.get("bgm_file", "")
+    if chosen_bgm not in bgm_files:
+        chosen_bgm = bgm_files[0] if bgm_files else ""
+
+    data = {
+        "hookBar": plan["hook_bar"],
+        "narration": plan["narration"],
+        "sceneFiles": scene_files,
+        "bgmFile": f"bgm/{chosen_bgm}" if chosen_bgm else "",
+        "words": words,
+        "durationSeconds": max(duration_sec, 10.0),
+    }
 
     os.makedirs("src", exist_ok=True)
     with open("src/data.json", "w", encoding="utf-8") as f:
-        json.dump(plan, f, indent=2)
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
     with open("out_meta.json", "w", encoding="utf-8") as f:
         json.dump(
             {
                 "title": plan["seo_title"],
                 "caption": plan["seo_caption"],
-                "topic": plan["chosen_topic"],
+                "bgm_used": chosen_bgm,
             },
             f,
+            ensure_ascii=False,
             indent=2,
         )
 
-    history.append(plan["chosen_topic"])
-    save_history(history)
-    print(f"Generated animated Hinglish story for: {plan['chosen_topic']} ({len(words)} timed words)")
+    print(f"Done! Scenes: {len(scene_files)}, BGM: {chosen_bgm or 'none'}, Duration: {data['durationSeconds']}s")
 
 
 if __name__ == "__main__":
