@@ -1,0 +1,16 @@
+{
+  "chosen_topic": "Sample Topic",
+  "seo_title": "Sample Explainer",
+  "seo_caption": "Sample caption #shorts",
+  "narration": "This is a placeholder.",
+  "durationSeconds": 10,
+  "scenes": [
+    {
+      "heading": "Hello World",
+      "subtext": "Your first automated reel",
+      "emoji": "🚀",
+      "bg": "#0B1020",
+      "accent": "#38BDF8"
+    }
+  ]
+}
