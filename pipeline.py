@@ -1,20 +1,26 @@
 import base64
 import json
 import os
-import time
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
 import requests
 from google import genai
-from google.genai import types
 
-# Change this single line (or pass via env) for a new topic anytime
-STORY_TOPIC = os.environ.get(
-    "STORY_TOPIC",
-    "Log tabhi sunte hain jab tum chup ho kar mehnat karte ho — late-night overthinking to self-belief",
-)
+# --- Configuration ---
+HISTORY_FILE = Path("history.json")
+PUBLIC_DIR = Path("public")
+SCENES_DIR = PUBLIC_DIR / "scenes"
+AUDIO_FILE = PUBLIC_DIR / "voiceover.wav"
+DATA_FILE = PUBLIC_DIR / "reel_data.json"
+META_FILE = Path("out_meta.json")
 
-NUM_SCENES = 8  # 8 fresh images per 25-32s Reel (~3.5s per cut)
+CF_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+CF_MAX_PROMPT_LEN = 2048
+CF_STEPS = 4
 
-ALLOWED_MOTIONS = [
+MOTIONS = [
     "zoom_in",
     "zoom_out",
     "pan_left",
@@ -24,189 +30,189 @@ ALLOWED_MOTIONS = [
     "slow_drift",
 ]
 
-BGM_MOODS = {
-    "lofi_beat.mp3": "soft chill lo-fi Rhodes/keys beat (quiet hustle, study desk, focus)",
-    "sad_piano.mp3": "gentle emotional solo piano (late-night overthinking, regret, harsh reality)",
-    "acoustic_guitar.mp3": "uplifting acoustic guitar (warm storytelling, friendship, hope)",
-    "cinematic_piano.mp3": "warm electric guitar and ambient pads (motivation, mindset shift)",
-    "indian_flute.mp3": "deep reflective ambient piano (life lessons, quiet wisdom, closure)",
-}
 
-KIKO_STYLE = (
-    "flat 2D vector storybook illustration, vertical 9:16 composition, "
-    "cute young brown monkey mascot named Kiko wearing a dark navy hoodie (#1f2a5a), "
-    "mustard yellow scarf (#f6c445), brown fur (#8a5a3a), two small hair tufts, "
-    "thick dark-brown outlines (#2b1b16), warm sunset or moody midnight lighting, "
-    "clean full-bleed background, no text, no watermarks, no borders"
-)
+def load_history() -> list:
+    if HISTORY_FILE.exists():
+        try:
+            return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+    return []
 
 
-def get_uploaded_bgm():
-    folder = "public/bgm"
-    if not os.path.isdir(folder):
-        return []
-    return sorted(f for f in os.listdir(folder) if f.lower().endswith(".mp3"))
+def save_history(history: list) -> None:
+    HISTORY_FILE.write_text(json.dumps(history, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def generate_plan(bgm_files):
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    if bgm_files:
-        bgm_list = [f"{f}: {BGM_MOODS.get(f, 'instrumental')}" for f in bgm_files]
-        bgm_block = "Available BGM:\n- " + "\n- ".join(bgm_list)
-    else:
-        bgm_block = "No BGM available."
+def generate_plan(recent_topics: list[str]) -> dict:
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip())
+    avoid_list = ", ".join(recent_topics[-15:]) if recent_topics else "none yet"
 
     prompt = f"""
-You write viral, high-retention Hinglish storytelling Reels starring a mascot named Kiko.
-Topic: {STORY_TOPIC}
-{bgm_block}
+You are the head writer for "Kiko Ki Kahani" (@kikokikahani), an Instagram Reels storytelling page
+featuring Kiko, a relatable 19-year-old Indian boy mascot (stylized 3D animated character, warm
+Indian skin tone, messy dark hair, round glasses, mustard yellow hoodie `#F6C445` over midnight navy
+`#1F2A5A` vibes, cozy late-night room or Indian city street backgrounds).
 
-Allowed animation motions for scenes: {json.dumps(ALLOWED_MOTIONS)}
+Create ONE viral, high-retention 30-35 second Hinglish storytelling Reel.
+Avoid repeating these recent topics: {avoid_list}
 
-Return ONLY valid JSON with this exact schema:
+Return ONLY valid JSON (no markdown fences) with this exact schema:
 {{
-  "hook_bar": "short catchy top bar title in Roman Hinglish (max 6 words, 1 emoji)",
-  "seo_title": "catchy YouTube Shorts title under 65 characters",
-  "seo_caption": "2-line engaging Hinglish caption with 4 relevant hashtags",
-  "narration_roman": "full 25-32 second spoken script (65-80 words) in Roman Hinglish for on-screen captions",
-  "narration_tts": "exact same script written with Hindi words in Devanagari and English words in English for best Sarvam AI pronunciation",
-  "bgm_file": "exact filename from Available BGM that best fits the mood, or empty string",
+  "topic": "Short internal topic label",
+  "title": "Punchy Hinglish hook title (max 60 chars)",
+  "caption": "Relatable 2-line Hinglish caption ending with a question + 5 relevant hashtags including #KikoKiKahani",
+  "narration_tts": "Natural Hinglish voiceover script using Devanagari Hindi for Hindi words and English letters for English words (e.g. 'कभी सोचा है कि late night overthinking इतनी loud क्यों होती है?'), 65-85 words total.",
   "scenes": [
     {{
-      "prompt": "short English visual description of what Kiko is doing in this scene",
-      "motion": "one motion from Allowed animation motions that matches the emotion of this scene"
+      "caption": "Short 4-7 word Hinglish subtitle phrase for this scene",
+      "image_prompt": "Detailed visual description of Kiko (19yo Indian boy, mustard hoodie, round glasses, stylized 3D animated Pixar-inspired illustration, vertical 9:16 composition, moody midnight navy and coral lighting, no text in image)",
+      "motion": "one of: zoom_in, zoom_out, pan_left, pan_right, tilt_up, dramatic_shake, slow_drift"
     }}
   ]
 }}
-Create exactly {NUM_SCENES} items inside "scenes", progressing from hook -> struggle -> turning point -> closure.
+
+Rules:
+- Provide EXACTLY 8 scenes in "scenes".
+- Keep every "image_prompt" under 350 characters and describe NO text, words, or watermarks inside the image.
+- Keep "narration_tts" emotionally engaging, warm, and aimed at young adults (18-25), NOT kids.
 """
-    for attempt in range(4):
-        try:
-            response = client.models.generate_content(
-                model="gemini-3.8-flash",
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.8,
-                ),
-            )
-            return json.loads(response.text)
-        except Exception as e:
-            if attempt == 3:
-                raise
-            print(f"Gemini retry {attempt + 1}/4: {e}")
-            time.sleep(3 * (attempt + 1))
+
+    resp = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+    )
+    raw = resp.text.strip()
+    raw = re.sub(r"^```(?:json)?\s*", "", raw)
+    raw = re.sub(r"\s*```$", "", raw)
+    plan = json.loads(raw)
+
+    if "scenes" not in plan or len(plan["scenes"]) != 8:
+        raise ValueError(f"Expected 8 scenes from Gemini, got {len(plan.get('scenes', []))}")
+    return plan
 
 
-def generate_voice_sarvam(text_tts):
-    os.makedirs("public", exist_ok=True)
+def generate_voiceover_sarvam(narration_tts: str) -> None:
+    api_key = os.environ["SARVAM_API_KEY"].strip()
     url = "https://api.sarvam.ai/text-to-speech"
     headers = {
-        "api-subscription-key": os.environ["SARVAM_API_KEY"],
+        "api-subscription-key": api_key,
         "Content-Type": "application/json",
     }
     payload = {
-        "text": text_tts,
+        "text": narration_tts[:2500],
         "target_language_code": "hi-IN",
         "model": "bulbul:v4-flash",
+        "speaker": "shubh_enhi_ads",
         "pace": 1.0,
-        "output_audio_codec": "mp3",
+        "pitch": 0.0,
+        "loudness": 1.0,
+        "speech_sample_rate": 22050,
     }
-    resp = requests.post(url, headers=headers, json=payload, timeout=60)
-    resp.raise_for_status()
-    audio_b64 = resp.json()["audios"][0]
-    with open("public/voice.mp3", "wb") as f:
-        f.write(base64.b64decode(audio_b64))
+    resp = requests.post(url, headers=headers, json=payload, timeout=90)
+    if not resp.ok:
+        print(f"SARVAM ERROR: {resp.status_code} {resp.text}")
+        resp.raise_for_status()
+
+    data = resp.json()
+    audios = data.get("audios") or []
+    if not audios:
+        raise RuntimeError(f"Sarvam AI returned no audio: {data}")
+
+    PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
+    AUDIO_FILE.write_bytes(base64.b64decode(audios[0]))
     print("Generated natural Hinglish voiceover via Sarvam AI (bulbul:v4-flash).")
 
 
-def generate_images_cloudflare(scenes_plan):
-    out_dir = "public/scenes"
-    os.makedirs(out_dir, exist_ok=True)
-    account_id = os.environ["CF_ACCOUNT_ID"]
-    token = os.environ["CF_API_TOKEN"]
-    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
-    headers = {"Authorization": f"Bearer {token}"}
-
-    rendered_scenes = []
-    for i, item in enumerate(scenes_plan[:NUM_SCENES], start=1):
-        full_prompt = f"{item['prompt']}, {KIKO_STYLE}"
-        resp = requests.post(
-            url,
-            headers=headers,
-            json={"prompt": full_prompt, "steps": 6},
-            timeout=90,
-        )
-        resp.raise_for_status()
-        img_b64 = resp.json()["result"]["image"]
-        filename = f"auto_{i:02d}.jpg"
-        with open(os.path.join(out_dir, filename), "wb") as f:
-            f.write(base64.b64decode(img_b64))
-
-        motion = item.get("motion", "zoom_in")
-        if motion not in ALLOWED_MOTIONS:
-            motion = "zoom_in"
-
-        rendered_scenes.append({
-            "file": f"scenes/{filename}",
-            "motion": motion,
-        })
-        print(f"Generated scene {i}/{len(scenes_plan[:NUM_SCENES])}: {filename} ({motion})")
-
-    return rendered_scenes
-
-
-def estimate_word_timings(narration_roman, duration_sec):
-    words_list = narration_roman.split()
-    if not words_list:
-        return []
-    step = duration_sec / len(words_list)
-    return [
-        {"word": w, "start": round(i * step, 3), "end": round((i + 1) * step, 3)}
-        for i, w in enumerate(words_list)
-    ]
-
-
-def main():
-    bgm_files = get_uploaded_bgm()
-    plan = generate_plan(bgm_files)
-
-    generate_voice_sarvam(plan["narration_tts"])
-    scenes_data = generate_images_cloudflare(plan["scenes"])
-
-    est_duration = max(round(len(plan["narration_roman"].split()) / 2.4 + 0.8, 2), 18.0)
-    words = estimate_word_timings(plan["narration_roman"], est_duration)
-
-    chosen_bgm = plan.get("bgm_file", "")
-    if chosen_bgm not in bgm_files:
-        chosen_bgm = bgm_files[0] if bgm_files else ""
-
-    data = {
-        "hookBar": plan["hook_bar"],
-        "narration": plan["narration_roman"],
-        "scenes": scenes_data,
-        "bgmFile": f"bgm/{chosen_bgm}" if chosen_bgm else "",
-        "words": words,
-        "durationSeconds": est_duration,
+def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
+    account_id = os.environ["CF_ACCOUNT_ID"].strip()
+    api_token = os.environ["CF_API_TOKEN"].strip()
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{CF_MODEL}"
+    headers = {
+        "Authorization": f"Bearer {api_token}",
+        "Content-Type": "application/json",
     }
 
-    os.makedirs("src", exist_ok=True)
-    with open("src/data.json", "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    SCENES_DIR.mkdir(parents=True, exist_ok=True)
+    output_scenes = []
 
-    with open("out_meta.json", "w", encoding="utf-8") as f:
-        json.dump(
+    for idx, scene in enumerate(scenes):
+        prompt = str(scene.get("image_prompt", "")).strip()
+        if not prompt:
+            prompt = "19-year-old Indian boy mascot in mustard yellow hoodie and round glasses, stylized 3D animated illustration, moody midnight navy lighting, vertical composition"
+        prompt = prompt[:CF_MAX_PROMPT_LEN]
+
+        # Only send parameters supported by @cf/black-forest-labs/flux-1-schnell
+        payload = {
+            "prompt": prompt,
+            "steps": CF_STEPS,
+        }
+
+        resp = requests.post(url, headers=headers, json=payload, timeout=90)
+        if not resp.ok:
+            print(f"CLOUDFLARE ERROR [scene {idx + 1}]: {resp.status_code} {resp.text}")
+            resp.raise_for_status()
+
+        content_type = resp.headers.get("Content-Type", "")
+        img_bytes = None
+
+        if "application/json" in content_type:
+            body = resp.json()
+            b64_img = body.get("result", {}).get("image") or body.get("image")
+            if not b64_img:
+                raise RuntimeError(f"Cloudflare returned no image for scene {idx + 1}: {body}")
+            img_bytes = base64.b64decode(b64_img)
+        else:
+            img_bytes = resp.content
+
+        img_path = SCENES_DIR / f"scene_{idx}.jpg"
+        img_path.write_bytes(img_bytes)
+
+        motion = scene.get("motion", MOTIONS[idx % len(MOTIONS)])
+        if motion not in MOTIONS:
+            motion = MOTIONS[idx % len(MOTIONS)]
+
+        output_scenes.append(
             {
-                "title": plan["seo_title"],
-                "caption": plan["seo_caption"],
-                "bgm_used": chosen_bgm,
-            },
-            f,
-            ensure_ascii=False,
-            indent=2,
+                "image": f"scenes/scene_{idx}.jpg",
+                "caption": scene.get("caption", ""),
+                "motion": motion,
+            }
         )
+        print(f"Generated scene image {idx + 1}/{len(scenes)} via Cloudflare FLUX.1 Schnell.")
 
-    print(f"Done! {len(scenes_data)} animated scenes, BGM: {chosen_bgm or 'none'}, Est duration: {est_duration}s")
+    return output_scenes
+
+
+def main() -> None:
+    history = load_history()
+    recent_topics = [item.get("topic", "") for item in history if isinstance(item, dict)]
+
+    plan = generate_plan(recent_topics)
+    print(f"Generated script for topic: {plan.get('topic')}")
+
+    generate_voiceover_sarvam(plan["narration_tts"])
+    scenes_data = generate_images_cloudflare(plan["scenes"])
+
+    PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
+    reel_data = {
+        "title": plan["title"],
+        "audio": "voiceover.wav",
+        "scenes": scenes_data,
+    }
+    DATA_FILE.write_text(json.dumps(reel_data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    meta = {
+        "topic": plan["topic"],
+        "title": plan["title"],
+        "caption": plan["caption"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    META_FILE.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    history.append(meta)
+    save_history(history)
+    print("Saved reel_data.json, out_meta.json, and updated history.json.")
 
 
 if __name__ == "__main__":
