@@ -1,0 +1,13 @@
+{
+  "name": "auto-reels",
+  "version": "1.0.0",
+  "scripts": {
+    "render": "npx remotion render src/index.ts ExplainerReel out/reel.mp4 --codec=h264"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "remotion": "^4.0.0"
+  }
+}
