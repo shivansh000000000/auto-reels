@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import re
+import wave
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,6 +20,17 @@ META_FILE = Path("out_meta.json")
 CF_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 CF_MAX_PROMPT_LEN = 2048
 CF_STEPS = 4
+FPS = 30
+
+# Locked visual identity prepended to EVERY image prompt.
+# Avoids the words "Kiko" and "mascot" so FLUX never draws a fox/dog.
+CHARACTER_LOCK = (
+    "Clean stylized 2D comic-illustrated animation frame of a 19-year-old human Indian boy, "
+    "warm brown skin, messy short black hair, round black-rimmed glasses, wearing a mustard yellow "
+    "hoodie (#F6C445) in a warm sunset / moody midnight navy (#1F2A5A) Indian rooftop, street, or "
+    "neighborhood setting with expressive emotional lighting. "
+    "Human boy only, no animals, no animal ears, no text, no watermark. Scene: "
+)
 
 MOTIONS = [
     "zoom_in",
@@ -44,38 +56,52 @@ def save_history(history: list) -> None:
     HISTORY_FILE.write_text(json.dumps(history, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def get_wav_duration_seconds(path: Path) -> float:
+    with wave.open(str(path), "rb") as wf:
+        frames = wf.getnframes()
+        rate = wf.getframerate()
+        return frames / float(rate)
+
+
 def generate_plan(recent_topics: list[str]) -> dict:
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip())
     avoid_list = ", ".join(recent_topics[-15:]) if recent_topics else "none yet"
 
     prompt = f"""
-You are the head writer for "Kiko Ki Kahani" (@kikokikahani), an Instagram Reels storytelling page
-featuring Kiko, a relatable 19-year-old Indian boy mascot (stylized 3D animated character, warm
-Indian skin tone, messy dark hair, round glasses, mustard yellow hoodie `#F6C445` over midnight navy
-`#1F2A5A` vibes, cozy late-night room or Indian city street backgrounds).
+You are the writer for "Kiko Ki Kahani" (@kikokikahani), an Instagram Reels storytelling page
+for young adults (18-25) in India.
 
-Create ONE viral, high-retention 30-35 second Hinglish storytelling Reel.
+Write ONE original, emotionally powerful, poetic Hinglish monologue **STRICTLY FOR AN INSTAGRAM REEL**
+(do NOT write a YouTube script, blog post, or podcast—make it punchy, scroll-stopping, visual, and
+built specifically for vertical short-form Reel viewing).
+
+Creative freedom:
+- You are NOT bound to rigid timestamps or a formulaic checklist—let the emotion and pacing breathe naturally.
+- Capture the raw, relatable, introspective Indian storytelling vibe (like "Maine bas itna dekha hai..."),
+  using poetic repetition (for example repeating "Maine dekha hai...", "Log kehte hain...", or "Kabhi mehsoos kiya hai...")
+  to build emotional weight about real life, friendships, family, love, dreams, silence, or growing up.
+- End on a memorable, lingering final line that hits hard (keep it natural and authentic to a Reel).
+
 Avoid repeating these recent topics: {avoid_list}
 
 Return ONLY valid JSON (no markdown fences) with this exact schema:
 {{
   "topic": "Short internal topic label",
-  "title": "Punchy Hinglish hook title (max 60 chars)",
-  "caption": "Relatable 2-line Hinglish caption ending with a question + 5 relevant hashtags including #KikoKiKahani",
-  "narration_tts": "Natural Hinglish voiceover script using Devanagari Hindi for Hindi words and English letters for English words (e.g. 'कभी सोचा है कि late night overthinking इतनी loud क्यों होती है?'), 65-85 words total.",
+  "title": "Short scroll-stopping Hinglish top hook (max 45 chars, e.g. 'Maine bas itna dekha hai')",
+  "caption": "Relatable 1-2 line Hinglish caption ending with a soft question for comments + 5 hashtags including #KikoKiKahani",
+  "narration_tts": "Complete spoken Hinglish monologue written strictly for an Instagram Reel. Use Devanagari Hindi for Hindi words and English letters for natural English words. Raw, poetic, deep, conversational, not robotic or preachy.",
   "scenes": [
     {{
-      "caption": "Short 4-7 word Hinglish subtitle phrase for this scene",
-      "image_prompt": "Detailed visual description of Kiko (19yo Indian boy, mustard hoodie, round glasses, stylized 3D animated Pixar-inspired illustration, vertical 9:16 composition, moody midnight navy and coral lighting, no text in image)",
+      "caption": "Short 4-7 word Hinglish subtitle phrase matching that line",
+      "image_prompt": "Describe ONLY the boy's pose, facial expression, action, and Indian setting (e.g. 'standing alone on a rooftop at sunset looking over city lights, calm determined face, warm orange and purple sky'). Do NOT mention any character name, mascot, animal, or text.",
       "motion": "one of: zoom_in, zoom_out, pan_left, pan_right, tilt_up, dramatic_shake, slow_drift"
     }}
   ]
 }}
 
 Rules:
-- Provide EXACTLY 8 scenes in "scenes".
-- Keep every "image_prompt" under 350 characters and describe NO text, words, or watermarks inside the image.
-- Keep "narration_tts" emotionally engaging, warm, and aimed at young adults (18-25), NOT kids.
+- Provide 8 to 10 scenes that match the emotional flow of the narration line by line.
+- Keep every "image_prompt" under 220 characters describing ONLY pose, expression, and setting.
 """
 
     resp = client.models.generate_content(
@@ -87,12 +113,12 @@ Rules:
     raw = re.sub(r"\s*```$", "", raw)
     plan = json.loads(raw)
 
-    if "scenes" not in plan or len(plan["scenes"]) != 8:
-        raise ValueError(f"Expected 8 scenes from Gemini, got {len(plan.get('scenes', []))}")
+    if "scenes" not in plan or len(plan["scenes"]) < 5:
+        raise ValueError(f"Expected at least 5 scenes from Gemini, got {len(plan.get('scenes', []))}")
     return plan
 
 
-def generate_voiceover_sarvam(narration_tts: str) -> None:
+def generate_voiceover_sarvam(narration_tts: str) -> float:
     api_key = os.environ["SARVAM_API_KEY"].strip()
     url = "https://api.sarvam.ai/text-to-speech"
     headers = {
@@ -104,7 +130,7 @@ def generate_voiceover_sarvam(narration_tts: str) -> None:
         "target_language_code": "hi-IN",
         "model": "bulbul:v4-flash",
         "speaker": "shubh_enhi_ads",
-        "pace": 1.0,
+        "pace": 0.96,
         "pitch": 0.0,
         "loudness": 1.0,
         "speech_sample_rate": 22050,
@@ -121,7 +147,9 @@ def generate_voiceover_sarvam(narration_tts: str) -> None:
 
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
     AUDIO_FILE.write_bytes(base64.b64decode(audios[0]))
-    print("Generated natural Hinglish voiceover via Sarvam AI (bulbul:v4-flash).")
+    duration_sec = get_wav_duration_seconds(AUDIO_FILE)
+    print(f"Generated voiceover via Sarvam AI ({duration_sec:.2f}s).")
+    return duration_sec
 
 
 def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
@@ -137,14 +165,15 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
     output_scenes = []
 
     for idx, scene in enumerate(scenes):
-        prompt = str(scene.get("image_prompt", "")).strip()
-        if not prompt:
-            prompt = "19-year-old Indian boy mascot in mustard yellow hoodie and round glasses, stylized 3D animated illustration, moody midnight navy lighting, vertical composition"
-        prompt = prompt[:CF_MAX_PROMPT_LEN]
+        raw_prompt = str(scene.get("image_prompt", "")).strip()
+        raw_prompt = re.sub(r"\b(kiko|mascot)\b", "", raw_prompt, flags=re.IGNORECASE).strip()
+        if not raw_prompt:
+            raw_prompt = "sitting alone on a rooftop bench at sunset with a chai cup, thoughtful expression"
 
-        # Only send parameters supported by @cf/black-forest-labs/flux-1-schnell
+        full_prompt = f"{CHARACTER_LOCK}{raw_prompt}"[:CF_MAX_PROMPT_LEN]
+
         payload = {
-            "prompt": prompt,
+            "prompt": full_prompt,
             "steps": CF_STEPS,
         }
 
@@ -154,8 +183,6 @@ def generate_images_cloudflare(scenes: list[dict]) -> list[dict]:
             resp.raise_for_status()
 
         content_type = resp.headers.get("Content-Type", "")
-        img_bytes = None
-
         if "application/json" in content_type:
             body = resp.json()
             b64_img = body.get("result", {}).get("image") or body.get("image")
@@ -191,13 +218,18 @@ def main() -> None:
     plan = generate_plan(recent_topics)
     print(f"Generated script for topic: {plan.get('topic')}")
 
-    generate_voiceover_sarvam(plan["narration_tts"])
+    duration_sec = generate_voiceover_sarvam(plan["narration_tts"])
+    duration_in_frames = max(300, int((duration_sec + 0.6) * FPS))
+
     scenes_data = generate_images_cloudflare(plan["scenes"])
 
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
     reel_data = {
         "title": plan["title"],
         "audio": "voiceover.wav",
+        "fps": FPS,
+        "duration_in_seconds": round(duration_sec + 0.6, 2),
+        "duration_in_frames": duration_in_frames,
         "scenes": scenes_data,
     }
     DATA_FILE.write_text(json.dumps(reel_data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -212,7 +244,7 @@ def main() -> None:
 
     history.append(meta)
     save_history(history)
-    print("Saved reel_data.json, out_meta.json, and updated history.json.")
+    print(f"Saved reel_data.json ({duration_in_frames} frames @ {FPS}fps), out_meta.json, and history.json.")
 
 
 if __name__ == "__main__":
