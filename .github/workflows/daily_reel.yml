@@ -1,0 +1,56 @@
+name: Daily Autonomous Reel
+
+on:
+  schedule:
+    - cron: "0 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+
+      - name: Install Node packages
+        run: npm install
+
+      - name: Generate trend, script, SEO & voiceover
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python pipeline.py
+
+      - name: Render 9:16 MP4 with Remotion
+        run: npm run render
+
+      - name: Save MP4 & metadata as Release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-reel-${{ github.run_id }}
+          path: |
+            out/reel.mp4
+            out_meta.json
+
+      - name: Commit updated history.json
+        run: |
+          git config user.name "reel-bot"
+          git config user.email "reel-bot@users.noreply.github.com"
+          git add history.json
+          git commit -m "chore: log daily reel topic" || true
+          git push
