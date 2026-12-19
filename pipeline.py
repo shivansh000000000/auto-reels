@@ -2,14 +2,11 @@ import asyncio
 import json
 import os
 import time
-import urllib.parse
 import feedparser
-import requests
 import edge_tts
 from google import genai
 from google.genai import types
 
-# 1. Lock in your channel's theme & character so every scene matches
 CHANNEL_THEME = """
 Channel Style: Relatable Hinglish/Hindi animated storytelling Reels
 Niche: Life lessons, everyday Indian stories, mindset, and trending thoughts
@@ -24,7 +21,8 @@ CHARACTER_STYLE = (
 )
 
 RSS_URL = "https://trends.google.com/trending/rss?geo=IN"
-VOICE = "hi-IN-MadhurNeural"  # Natural Indian Hindi/Hinglish voice (or en-IN-PrabhatNeural)
+VOICE = "hi-IN-MadhurNeural"
+IMAGE_MODEL = "gemini-nano-banana-3"  # Or try "gemini-3.1-flash-lite-image"
 
 
 def load_history():
@@ -50,8 +48,7 @@ def get_fresh_trends(history):
     return fresh[:15]
 
 
-def generate_story_plan(trends):
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+def generate_story_plan(client, trends):
     prompt = f"""
 You create viral illustrated Hinglish storytelling Reels with this permanent guide:
 {CHANNEL_THEME}
@@ -97,23 +94,33 @@ Return ONLY valid JSON with this exact schema:
     return json.loads(response.text)
 
 
-def generate_scene_images(image_prompts):
+def generate_scene_images(client, image_prompts):
     os.makedirs("public", exist_ok=True)
-    api_key = os.environ.get("POLLINATIONS_API_KEY", "").strip()
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     saved_files = []
 
     for idx, scene_desc in enumerate(image_prompts):
-        full_prompt = f"{CHARACTER_STYLE}, {scene_desc}"
-        encoded = urllib.parse.quote(full_prompt)
-        url = f"https://gen.pollinations.ai/image/{encoded}?model=flux&width=768&height=1024&nologo=true"
-        out_path = f"public/scene_{idx}.png"
+        full_prompt = f"{CHARACTER_STYLE}, {scene_desc}. Vertical 9:16 portrait composition."
+        response = client.models.generate_content(
+            model=IMAGE_MODEL,
+            contents=full_prompt,
+            config=types.GenerateContentConfig(
+                response_modalities=["IMAGE"],
+            ),
+        )
 
-        resp = requests.get(url, headers=headers, timeout=90)
-        resp.raise_for_status()
+        image_bytes = None
+        for part in response.candidates[0].content.parts:
+            if getattr(part, "inline_data", None) and part.inline_data.data:
+                image_bytes = part.inline_data.data
+                break
+
+        if not image_bytes:
+            raise RuntimeError(f"No image returned by {IMAGE_MODEL} for scene {idx}.")
+
+        out_path = f"public/scene_{idx}.jpg"
         with open(out_path, "wb") as img:
-            img.write(resp.content)
-        saved_files.append(f"scene_{idx}.png")
+            img.write(image_bytes)
+        saved_files.append(f"scene_{idx}.jpg")
         print(f"Saved {out_path}")
 
     return saved_files
@@ -149,8 +156,9 @@ def main():
     if not trends:
         raise RuntimeError("No fresh trends found.")
 
-    plan = generate_story_plan(trends)
-    scene_files = generate_scene_images(plan["image_prompts"])
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    plan = generate_story_plan(client, trends)
+    scene_files = generate_scene_images(client, plan["image_prompts"])
     words, duration_sec = asyncio.run(generate_voiceover_with_timings(plan["narration"]))
 
     plan["sceneFiles"] = scene_files
