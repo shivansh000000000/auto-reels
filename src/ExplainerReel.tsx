@@ -11,36 +11,77 @@ import {
 import data from "./data.json";
 
 type WordTiming = { word: string; start: number; end: number };
+type SceneItem = { file: string; motion: string };
 
 export const ExplainerReel: React.FC = () => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
   const currentTime = frame / fps;
 
-  const sceneFiles: string[] = (data as any).sceneFiles || [];
+  const scenes: SceneItem[] = (data as any).scenes || [];
   const bgmFile: string = (data as any).bgmFile || "";
   const hookBar: string = (data as any).hookBar || "";
   const words: WordTiming[] = (data as any).words || [];
 
-  const totalScenes = Math.max(sceneFiles.length, 1);
+  const totalScenes = Math.max(scenes.length, 1);
   const framesPerScene = durationInFrames / totalScenes;
-  const activeSceneIndex = Math.min(
-    Math.floor(frame / framesPerScene),
-    totalScenes - 1
+  const activeIdx = Math.min(Math.floor(frame / framesPerScene), totalScenes - 1);
+  const sceneFrame = frame - activeIdx * framesPerScene;
+  const progress = Math.min(Math.max(sceneFrame / framesPerScene, 0), 1);
+
+  const currentScene = scenes[activeIdx];
+  const motion = currentScene?.motion || "zoom_in";
+
+  // Story-driven animation choreography
+  let scale = 1.08;
+  let translateX = 0;
+  let translateY = 0;
+
+  switch (motion) {
+    case "zoom_in":
+      scale = interpolate(progress, [0, 1], [1.02, 1.18]);
+      break;
+    case "zoom_out":
+      scale = interpolate(progress, [0, 1], [1.18, 1.02]);
+      break;
+    case "pan_left":
+      scale = 1.16;
+      translateX = interpolate(progress, [0, 1], [45, -45]);
+      break;
+    case "pan_right":
+      scale = 1.16;
+      translateX = interpolate(progress, [0, 1], [-45, 45]);
+      break;
+    case "tilt_up":
+      scale = 1.16;
+      translateY = interpolate(progress, [0, 1], [45, -45]);
+      break;
+    case "dramatic_shake": {
+      scale = interpolate(progress, [0, 0.25, 1], [1.05, 1.15, 1.18]);
+      const decay = Math.max(0, 1 - sceneFrame / (fps * 0.6));
+      translateX = Math.sin(sceneFrame * 1.8) * 14 * decay;
+      translateY = Math.cos(sceneFrame * 1.5) * 8 * decay;
+      break;
+    }
+    case "slow_drift":
+    default:
+      scale = interpolate(progress, [0, 1], [1.06, 1.12]);
+      translateX = Math.sin(progress * Math.PI) * 18;
+      translateY = Math.cos(progress * Math.PI) * 10;
+      break;
+  }
+
+  // Smooth fade-in and fade-out on each cut
+  const fadeIn = interpolate(sceneFrame, [0, 8], [0, 1], { extrapolateRight: "clamp" });
+  const fadeOut = interpolate(
+    sceneFrame,
+    [framesPerScene - 8, framesPerScene],
+    [1, 0.35],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
   );
-  const sceneFrame = frame - activeSceneIndex * framesPerScene;
+  const opacity = Math.min(fadeIn, fadeOut);
 
-  // Smooth alternating Ken Burns motion
-  const zoomStart = activeSceneIndex % 2 === 0 ? 1.12 : 1.2;
-  const zoomEnd = activeSceneIndex % 2 === 0 ? 1.2 : 1.12;
-  const scale = interpolate(sceneFrame, [0, framesPerScene], [zoomStart, zoomEnd], {
-    extrapolateRight: "clamp",
-  });
-  const fadeOpacity = interpolate(sceneFrame, [0, 8], [0.25, 1], {
-    extrapolateRight: "clamp",
-  });
-
-  // Group words into 3-word karaoke chunks
+  // Karaoke 3-word caption chunks
   const activeWordIdx = words.findIndex(
     (w) => currentTime >= w.start && currentTime <= w.end + 0.12
   );
@@ -60,7 +101,7 @@ export const ExplainerReel: React.FC = () => {
       <Audio src={staticFile("voice.mp3")} volume={1} />
       {bgmFile && <Audio src={staticFile(bgmFile)} volume={0.14} />}
 
-      {/* Center Stage: 12 Kiko Scenes */}
+      {/* Center Stage: Animated Story Scenes */}
       <div
         style={{
           position: "absolute",
@@ -72,20 +113,30 @@ export const ExplainerReel: React.FC = () => {
           backgroundColor: "#0f172a",
         }}
       >
-        {sceneFiles[activeSceneIndex] && (
+        {currentScene && (
           <Img
-            src={staticFile(sceneFiles[activeSceneIndex])}
+            src={staticFile(currentScene.file)}
             style={{
               width: "100%",
               height: "100%",
               objectFit: "cover",
-              objectPosition: "left center",
-              transform: `scale(${scale})`,
-              transformOrigin: "left center",
-              opacity: fadeOpacity,
+              objectPosition: "center center",
+              transform: `scale(${scale}) translate(${translateX}px, ${translateY}px)`,
+              opacity,
             }}
           />
         )}
+
+        {/* Subtle cinematic vignette */}
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            background:
+              "radial-gradient(circle, rgba(0,0,0,0) 58%, rgba(0,0,0,0.45) 100%)",
+            pointerEvents: "none",
+          }}
+        />
       </div>
 
       {/* Top Black Hook Bar */}
